@@ -1,0 +1,44 @@
+menu "PocketHole"
+
+    config POCKETHOLE_UPSTREAM_SSID
+        string "Upstream Wi-Fi SSID"
+        default ""
+        help
+            Network PocketHole joins as a station. Temporary: the captive
+            setup portal (milestone 2) will store this in NVS instead.
+
+    config POCKETHOLE_UPSTREAM_PASS
+        string "Upstream Wi-Fi password"
+        default ""
+        help
+            Leave empty for an open network.
+
+    config POCKETHOLE_AP_SSID
+        string "PocketHole AP SSID"
+        default "PocketHole"
+
+    config POCKETHOLE_AP_PASS
+        string "PocketHole AP password (8+ chars, empty = open)"
+        default "pockethole"
+
+    config POCKETHOLE_AP_IP
+        string "PocketHole AP IP address"
+        default "192.168.44.1"
+        help
+            Gateway and DNS address handed to clients (/24). Must not overlap
+            the upstream network's subnet.
+
+    config POCKETHOLE_AP_MAX_CONN
+        int "Max AP clients"
+        range 1 10
+        default 8
+
+    config POCKETHOLE_UPSTREAM_DNS
+        string "Upstream DNS resolver"
+        default "1.1.1.1"
+
+    config POCKETHOLE_BLOCK_TTL
+        int "TTL (seconds) for sinkholed answers"
+        default 60
+
+endmenu

@@ -1,0 +1,63 @@
+// PocketHole — plug-and-play ad-blocking Wi-Fi access point.
+//
+// Milestone 1: AP+STA bridge with NAPT, DHCP hands out the ESP32 as DNS,
+// and a DNS proxy that sinkholes domains on a built-in blocklist.
+
+#include "default_blocklist.h"
+#include "dns_proxy.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hashset.h"
+#include "nvs_flash.h"
+#include "wifi_bridge.h"
+
+static const char *TAG = "pockethole";
+
+static hashset_t s_blocklist;
+static hashset_t s_allowlist;
+
+static void init_nvs(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(err);
+}
+
+static void stats_task(void *arg)
+{
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(30 * 1000));
+        dns_proxy_stats_t st;
+        dns_proxy_get_stats(&st);
+        unsigned pct = st.queries ? (unsigned)(100ULL * st.blocked / st.queries) : 0;
+        ESP_LOGI(TAG, "uplink=%s queries=%lu blocked=%lu (%u%%) fwd=%lu timeouts=%lu dropped=%lu heap=%lu",
+                 wifi_bridge_uplink_ready() ? "up" : "down",
+                 (unsigned long)st.queries, (unsigned long)st.blocked, pct,
+                 (unsigned long)st.forwarded, (unsigned long)st.upstream_timeouts,
+                 (unsigned long)st.dropped, (unsigned long)esp_get_free_heap_size());
+    }
+}
+
+void app_main(void)
+{
+    init_nvs();
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+
+    if (!hashset_init_from_strings(&s_blocklist, pockethole_default_blocklist,
+                                   pockethole_default_blocklist_len)) {
+        ESP_LOGE(TAG, "out of memory building blocklist");
+        return;
+    }
+    hashset_init_sorted(&s_allowlist, NULL, 0);  // user allow-list comes with the web UI
+
+    ESP_ERROR_CHECK(wifi_bridge_start());
+    ESP_ERROR_CHECK(dns_proxy_start(&s_blocklist, &s_allowlist));
+    xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
+}

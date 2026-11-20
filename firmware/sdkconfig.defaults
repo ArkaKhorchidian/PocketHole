@@ -1,0 +1,13 @@
+CONFIG_IDF_TARGET="esp32"
+
+# Feather HUZZAH32: 4 MB flash
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Route AP clients through the station uplink
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+
+# Headroom for DNS + (later) web server sockets
+CONFIG_LWIP_MAX_SOCKETS=16

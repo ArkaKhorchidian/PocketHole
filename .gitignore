@@ -1,0 +1,15 @@
+# ESP-IDF build output
+firmware/build/
+firmware/managed_components/
+firmware/dependencies.lock
+
+# Generated config holds Wi-Fi passwords from menuconfig; only sdkconfig.defaults is tracked
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# Host tests
+tests/host/test_core
+tests/host/*.dSYM
+
+.DS_Store
+.vscode/

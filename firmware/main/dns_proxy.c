@@ -1,0 +1,256 @@
+// UDP/53 DNS proxy.
+//
+// One task select()s on two sockets:
+//   - srv: bound to :53, receives client queries on the AP side
+//   - up:  connected to the upstream resolver, receives forwarded answers
+// Allowed queries get a fresh random transaction ID (to resist cache
+// poisoning and avoid collisions between clients) and are tracked in a small
+// pending table so answers can be routed back to the right client.
+
+#include "dns_proxy.h"
+
+#include <string.h>
+
+#include "dns_msg.h"
+#include "esp_log.h"
+#include "esp_netif_ip_addr.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "dns";
+
+#define DNS_PORT          53
+#define DNS_BUF_SIZE      1500
+#define PENDING_SLOTS     32
+#define PENDING_TIMEOUT_US (4 * 1000 * 1000)
+
+typedef struct {
+    bool in_use;
+    uint16_t client_id;
+    uint16_t upstream_id;
+    struct sockaddr_in client;
+    int64_t sent_at;
+    dns_query_t q;           // kept so we can SERVFAIL on timeout
+    uint8_t head[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
+} pending_t;
+
+static const hashset_t *s_block;
+static const hashset_t *s_allow;
+static dns_proxy_stats_t s_stats;
+static pending_t s_pending[PENDING_SLOTS];
+
+void dns_proxy_get_stats(dns_proxy_stats_t *out)
+{
+    *out = s_stats;  // word-sized fields; a torn read only skews a counter
+}
+
+static void expire_pending(int srv)
+{
+    int64_t now = esp_timer_get_time();
+    uint8_t resp[sizeof(((pending_t *)0)->head)];
+    for (int i = 0; i < PENDING_SLOTS; i++) {
+        pending_t *p = &s_pending[i];
+        if (!p->in_use || now - p->sent_at < PENDING_TIMEOUT_US) {
+            continue;
+        }
+        size_t n = dns_build_servfail_response(p->head, &p->q, resp, sizeof(resp));
+        if (n) {
+            sendto(srv, resp, n, 0, (struct sockaddr *)&p->client, sizeof(p->client));
+        }
+        p->in_use = false;
+        s_stats.upstream_timeouts++;
+    }
+}
+
+static pending_t *alloc_pending(void)
+{
+    for (int i = 0; i < PENDING_SLOTS; i++) {
+        if (!s_pending[i].in_use) {
+            return &s_pending[i];
+        }
+    }
+    return NULL;
+}
+
+static uint16_t new_upstream_id(void)
+{
+    for (;;) {
+        uint16_t id = (uint16_t)esp_random();
+        bool clash = false;
+        for (int i = 0; i < PENDING_SLOTS; i++) {
+            if (s_pending[i].in_use && s_pending[i].upstream_id == id) {
+                clash = true;
+                break;
+            }
+        }
+        if (!clash) {
+            return id;
+        }
+    }
+}
+
+static bool is_blocked(const char *name)
+{
+    if (hashset_matches(s_allow, name)) {
+        return false;
+    }
+    return hashset_matches(s_block, name);
+    // Next milestone: Bloom filter in front, TinyML score for misses.
+}
+
+static void handle_client_query(int srv, int up, uint8_t *buf, int len,
+                                struct sockaddr_in *from)
+{
+    static uint8_t resp[DNS_BUF_SIZE];
+    dns_query_t q;
+    s_stats.queries++;
+
+    if (dns_parse_query(buf, (size_t)len, &q) != DNS_PARSE_OK) {
+        s_stats.dropped++;
+        return;
+    }
+
+    if (is_blocked(q.qname)) {
+        size_t n = dns_build_sinkhole_response(buf, &q, CONFIG_POCKETHOLE_BLOCK_TTL,
+                                               resp, sizeof(resp));
+        if (n) {
+            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+        }
+        s_stats.blocked++;
+        ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
+                 IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
+        return;
+    }
+
+    pending_t *p = alloc_pending();
+    if (!p) {
+        s_stats.dropped++;
+        ESP_LOGW(TAG, "pending table full, dropping %s", q.qname);
+        return;
+    }
+    p->in_use = true;
+    p->client_id = q.id;
+    p->upstream_id = new_upstream_id();
+    p->client = *from;
+    p->sent_at = esp_timer_get_time();
+    p->q = q;
+    size_t head_len = q.question_end < sizeof(p->head) ? q.question_end : sizeof(p->head);
+    memcpy(p->head, buf, head_len);
+
+    buf[0] = (uint8_t)(p->upstream_id >> 8);
+    buf[1] = (uint8_t)p->upstream_id;
+    if (send(up, buf, len, 0) < 0) {
+        ESP_LOGW(TAG, "upstream send failed (errno %d)", errno);
+        p->sent_at = 0;  // let expire_pending() SERVFAIL it right away
+        return;
+    }
+    s_stats.forwarded++;
+    ESP_LOGD(TAG, "FWD %s (type %u)", q.qname, q.qtype);
+}
+
+static void handle_upstream_answer(int srv, uint8_t *buf, int len)
+{
+    if (len < DNS_HEADER_LEN) {
+        return;
+    }
+    uint16_t id = (uint16_t)((buf[0] << 8) | buf[1]);
+    for (int i = 0; i < PENDING_SLOTS; i++) {
+        pending_t *p = &s_pending[i];
+        if (p->in_use && p->upstream_id == id) {
+            buf[0] = (uint8_t)(p->client_id >> 8);
+            buf[1] = (uint8_t)p->client_id;
+            sendto(srv, buf, len, 0, (struct sockaddr *)&p->client, sizeof(p->client));
+            p->in_use = false;
+            return;
+        }
+    }
+    // Late or unsolicited answer: ignore.
+}
+
+static int open_server_socket(void)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return -1;
+    }
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(DNS_PORT),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+static int open_upstream_socket(void)
+{
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return -1;
+    }
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(DNS_PORT),
+        .sin_addr.s_addr = inet_addr(CONFIG_POCKETHOLE_UPSTREAM_DNS),
+    };
+    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+static void dns_task(void *arg)
+{
+    static uint8_t buf[DNS_BUF_SIZE];
+    int srv = open_server_socket();
+    int up = open_upstream_socket();
+    if (srv < 0 || up < 0) {
+        ESP_LOGE(TAG, "socket setup failed (errno %d)", errno);
+        vTaskDelete(NULL);
+        return;
+    }
+    ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
+             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)s_block->count, (unsigned)s_allow->count);
+
+    int maxfd = (srv > up ? srv : up) + 1;
+    for (;;) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(srv, &rfds);
+        FD_SET(up, &rfds);
+        struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
+        int r = select(maxfd, &rfds, NULL, NULL, &tv);
+
+        if (r > 0 && FD_ISSET(up, &rfds)) {
+            int n = recv(up, buf, sizeof(buf), 0);
+            if (n > 0) {
+                handle_upstream_answer(srv, buf, n);
+            }
+        }
+        if (r > 0 && FD_ISSET(srv, &rfds)) {
+            struct sockaddr_in from;
+            socklen_t fromlen = sizeof(from);
+            int n = recvfrom(srv, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
+            if (n > 0) {
+                handle_client_query(srv, up, buf, n, &from);
+            }
+        }
+        expire_pending(srv);
+    }
+}
+
+esp_err_t dns_proxy_start(const hashset_t *blocklist, const hashset_t *allowlist)
+{
+    s_block = blocklist;
+    s_allow = allowlist;
+    BaseType_t ok = xTaskCreate(dns_task, "dns_proxy", 6144, NULL, 5, NULL);
+    return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
