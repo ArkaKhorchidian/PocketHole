@@ -9,6 +9,7 @@
 // Milestone 6: TinyML classifier for ad/tracking domains on no list.
 // Milestone 7: dashboard (per-device stats, editable allow-list, pause).
 // Milestone 8: signed cloud updates (blocklist A/B, model, firmware OTA).
+// Milestone 9: upstream sign-in pages, DNS fallback, WPA2/WPA3-Enterprise.
 
 #include <string.h>
 
@@ -18,6 +19,7 @@
 #include "classifier.h"
 #include "controls.h"
 #include "updater.h"
+#include "uplink_probe.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -37,6 +39,11 @@ static const char *TAG = "pockethole";
 static hashset_t s_allowlist;
 static hashset_t s_canary;
 static hashset_t s_doh_names;
+
+static bool upstream_signin_pending(void)
+{
+    return uplink_probe_state() == UPLINK_LOGIN_REQUIRED;
+}
 
 static void init_nvs(void)
 {
@@ -76,19 +83,18 @@ void app_main(void)
     hashset_init_sorted(&s_allowlist, NULL, 0);  // user allow-list comes with the web UI
 
     // Saved network from the portal wins; the menuconfig value is a dev fallback.
-    static char ssid[CREDS_SSID_MAX + 1], pass[CREDS_PASS_MAX + 1];
-    if (creds_load(ssid, pass)) {
-        ESP_LOGI(TAG, "using saved network '%s'", ssid);
+    static wifi_creds_t creds;
+    if (creds_load(&creds)) {
+        ESP_LOGI(TAG, "using saved network '%s'", creds.ssid);
     } else if (strlen(CONFIG_POCKETHOLE_UPSTREAM_SSID) > 0) {
-        strlcpy(ssid, CONFIG_POCKETHOLE_UPSTREAM_SSID, sizeof(ssid));
-        strlcpy(pass, CONFIG_POCKETHOLE_UPSTREAM_PASS, sizeof(pass));
-        ESP_LOGI(TAG, "using menuconfig network '%s'", ssid);
+        strlcpy(creds.ssid, CONFIG_POCKETHOLE_UPSTREAM_SSID, sizeof(creds.ssid));
+        strlcpy(creds.pass, CONFIG_POCKETHOLE_UPSTREAM_PASS, sizeof(creds.pass));
+        ESP_LOGI(TAG, "using menuconfig network '%s'", creds.ssid);
     } else {
-        ssid[0] = pass[0] = '\0';
         ESP_LOGI(TAG, "no upstream network: starting in setup mode");
     }
 
-    ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
+    ESP_ERROR_CHECK(wifi_bridge_start(&creds));
     blocklist_attach_bloom();  // after Wi-Fi has taken its memory
     classifier_start();  // optional: without a model, the lists alone decide
 
@@ -105,6 +111,8 @@ void app_main(void)
         .doh_names = s_doh_names.count ? &s_doh_names : NULL,
         .captive_active = wifi_bridge_captive_active,
         .paused = controls_paused,
+        .passthrough = upstream_signin_pending,
+        .network_dns = wifi_bridge_network_dns,
         .portal_ip = wifi_bridge_ap_ip(),
     };
     ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
@@ -112,6 +120,7 @@ void app_main(void)
     ESP_ERROR_CHECK(bypass_guard_start(wifi_bridge_ap_netif(), wifi_bridge_ap_ip()));
     ESP_ERROR_CHECK(portal_start());
     display_start();  // optional: blocking keeps working if the panel fails
+    uplink_probe_start();
     updater_start();
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
 }

@@ -133,7 +133,7 @@ static void build_home(lv_obj_t *t)
     lv_obj_align(s_ratio, LV_ALIGN_TOP_MID, 0, 330);
 
     s_uplink = label(t, &lv_font_montserrat_16, C_MUTED, "");
-    lv_obj_set_width(s_uplink, W - 48);
+    lv_obj_set_size(s_uplink, W - 48, lv_font_get_line_height(&lv_font_montserrat_16));  // one line
     lv_obj_set_style_text_align(s_uplink, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_uplink, LV_LABEL_LONG_DOT);
     lv_obj_align(s_uplink, LV_ALIGN_TOP_MID, 0, 366);
@@ -350,8 +350,8 @@ static void update_home(const ui_model_t *m)
     const char *word = "Setup";
     switch (m->uplink) {
     case UI_UPLINK_ONLINE:
-        color = m->paused_s ? C_WARN : C_ACCENT;
-        word = m->paused_s ? "Paused" : "Blocking";
+        color = m->paused_s || m->signin_needed ? C_WARN : C_ACCENT;
+        word = m->signin_needed ? "Sign in" : m->paused_s ? "Paused" : "Blocking";
         break;
     case UI_UPLINK_CONNECTING: color = C_WARN;   word = "Connecting"; break;
     case UI_UPLINK_OFFLINE:    color = C_BAD;    word = "Offline"; break;
@@ -367,7 +367,8 @@ static void update_home(const ui_model_t *m)
 
     uint32_t permille = m->queries ? (uint32_t)((uint64_t)m->blocked * 1000 / m->queries) : 0;
     lv_arc_set_value(s_arc, (int32_t)permille);
-    lv_obj_set_style_arc_color(s_arc, lv_color_hex(m->paused_s ? C_WARN : C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(s_arc, lv_color_hex(m->paused_s || m->signin_needed ? C_WARN : C_ACCENT),
+                               LV_PART_INDICATOR);
 
     ui_format_count(m->queries, q, sizeof(q));
     if (m->queries) {
@@ -375,7 +376,9 @@ static void update_home(const ui_model_t *m)
     } else {
         snprintf(buf, sizeof(buf), "Waiting for lookups");
     }
-    if (m->paused_s) {
+    if (m->signin_needed) {
+        snprintf(buf, sizeof(buf), "This Wi-Fi needs a sign-in");
+    } else if (m->paused_s) {
         snprintf(buf, sizeof(buf), "Paused, %lu:%02lu left", (unsigned long)(m->paused_s / 60),
                  (unsigned long)(m->paused_s % 60));
     }
@@ -383,7 +386,9 @@ static void update_home(const ui_model_t *m)
 
     switch (m->uplink) {
     case UI_UPLINK_ONLINE:
-        if (m->rssi) {
+        if (m->signin_needed) {
+            snprintf(buf, sizeof(buf), "Sign in from any connected phone");
+        } else if (m->rssi) {
             snprintf(buf, sizeof(buf), "via %s  (%d dBm)", m->ssid, m->rssi);
         } else {
             snprintf(buf, sizeof(buf), "via %s", m->ssid);

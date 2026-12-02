@@ -6,6 +6,7 @@
 #include "blocklist_store.h"
 #include "classifier.h"
 #include "controls.h"
+#include "uplink_probe.h"
 #include "bsp/esp-bsp.h"
 #include "dns_proxy.h"
 #include "esp_log.h"
@@ -79,6 +80,7 @@ static void fill_model(ui_model_t *m)
     m->ai_blocked = ds.ai_blocked;
     m->ai_flagged = ds.ai_flagged;
     m->paused_s = controls_pause_remaining_s();
+    m->signin_needed = st.connected && uplink_probe_state() == UPLINK_LOGIN_REQUIRED;
 }
 
 // Runs in the LVGL task with the display lock held.

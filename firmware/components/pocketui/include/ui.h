@@ -53,6 +53,7 @@ typedef struct {
     uint32_t ai_blocked;
     uint32_t ai_flagged;
     uint32_t paused_s;      // seconds of pause left, 0 = blocking
+    bool signin_needed;     // upstream Wi-Fi shows a login page (blocking paused)
 } ui_model_t;
 
 // What the screen's buttons do; set by the firmware (NULL members are ignored).

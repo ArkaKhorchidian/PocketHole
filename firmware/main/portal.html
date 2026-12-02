@@ -99,6 +99,17 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
       <div id="aiinfo" class="meta"></div>
     </div>
 
+    <div id="signincard" class="card hidden" role="alert">
+      <div class="row"><div class="dot warn"></div><h2 id="signintitle">This Wi-Fi needs a sign-in</h2></div>
+      <div class="meta">The network you joined shows a login page before it lets anyone online.
+        Sign in once and every device on PocketHole is online. Blocking is paused until then so the
+        login page works.</div>
+      <div class="btns">
+        <a id="signinlink" class="ghost" href="#" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;border-radius:10px">Open the sign-in page</a>
+        <button id="signedin" class="ghost">I&rsquo;ve signed in</button>
+      </div>
+    </div>
+
     <div id="pausecard" class="card hidden">
       <div class="row"><h2 id="pausetitle">Pause blocking</h2></div>
       <div id="pausetext" class="meta">Something not loading? Let everything through for a while.</div>
@@ -161,6 +172,18 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
         <div id="otherBox" class="hidden">
           <label for="ssid">Network name</label>
           <input id="ssid" maxlength="32" autocapitalize="none" spellcheck="false">
+          <label style="display:flex;gap:8px;align-items:center;color:var(--fg)"><input id="otherEnt" type="checkbox" style="width:auto"> Work or school network (username + password)</label>
+        </div>
+        <div id="entBox" class="hidden">
+          <label for="user">Username</label>
+          <input id="user" maxlength="64" autocapitalize="none" spellcheck="false" autocomplete="username" placeholder="e.g. abc1234@columbia.edu">
+          <details style="margin-top:10px"><summary>Advanced</summary>
+            <label for="ident">Anonymous identity (optional)</label>
+            <input id="ident" maxlength="64" autocapitalize="none" spellcheck="false" placeholder="e.g. anonymous@columbia.edu">
+            <label for="domain">Server domain (optional, recommended)</label>
+            <input id="domain" maxlength="64" autocapitalize="none" spellcheck="false" placeholder="e.g. radius.columbia.edu">
+            <label style="display:flex;gap:8px;align-items:center;color:var(--fg)"><input id="noverify" type="checkbox" style="width:auto"> Don&rsquo;t check the server certificate (less safe)</label>
+          </details>
         </div>
         <div id="pwBox">
           <label for="pw">Password for <span id="pwFor"></span></label>
@@ -235,13 +258,23 @@ function renderStatus(s) {
   const paused = s.paused_s > 0;
   let pc = 'dot', pw = 'Setup';
   if (paused) { pc = 'dot warn'; pw = 'Paused'; }
+  else if (s.connected && s.upstream && s.upstream.state === 'login_required') { pc = 'dot warn'; pw = 'Sign in'; }
   else if (s.connected) { pc = 'dot ok'; pw = 'Blocking'; }
   else if (s.attempt === 'pending') { pc = 'dot warn'; pw = 'Connecting'; }
   else if (s.configured) { pc = 'dot bad'; pw = 'Offline'; }
   $('pdot').className = pc; $('pword').textContent = pw;
 
   const dot = $('dot'), head = $('headline'), det = $('detail');
-  if (s.connected) {
+  const ust = s.upstream ? s.upstream.state : 'unknown';
+  if (s.connected && ust === 'login_required') {
+    dot.className = 'dot warn';
+    head.textContent = '\u201c' + s.ssid + '\u201d needs a sign-in';
+    det.textContent = 'Ad blocking resumes as soon as you\u2019re signed in.';
+  } else if (s.connected && ust === 'no_internet') {
+    dot.className = 'dot bad';
+    head.textContent = 'Connected to \u201c' + s.ssid + '\u201d, but no internet';
+    det.textContent = 'The network isn\u2019t passing traffic yet. PocketHole keeps checking.';
+  } else if (s.connected) {
     dot.className = paused ? 'dot warn' : 'dot ok';
     head.textContent = (paused ? 'Paused on “' : 'Blocking ads on “') + s.ssid + '”';
     det.textContent = 'Uplink ' + s.ip + ' · signal ' + s.rssi + ' dBm · ' + s.clients + ' device' + (s.clients === 1 ? '' : 's');
@@ -271,13 +304,26 @@ function renderStatus(s) {
       : 'AI classifier on (' + s.ai.us + ' µs per check)';
 
   // Pause card
-  $('pausecard').classList.toggle('hidden', !s.connected && !paused);
+  const signinPending = s.connected && s.upstream && s.upstream.state === 'login_required';
+  $('pausecard').classList.toggle('hidden', (!s.connected && !paused) || signinPending);
   $('pausebtns').classList.toggle('hidden', paused);
   $('resume').classList.toggle('hidden', !paused);
   $('pausetitle').textContent = paused ? 'Blocking is paused' : 'Pause blocking';
   $('pausetext').textContent = paused
     ? 'Everything is let through for another ' + Math.floor(s.paused_s / 60) + ':' + String(s.paused_s % 60).padStart(2, '0') + '.'
     : 'Something not loading? Let everything through for a while.';
+
+  // Upstream sign-in page
+  const signin = s.connected && ust === 'login_required';
+  $('signincard').classList.toggle('hidden', !signin);
+  if (signin) {
+    $('signintitle').textContent = '\u201c' + s.ssid + '\u201d needs a sign-in';
+    const url = /^https?:\/\//i.test(s.upstream.portal) ? s.upstream.portal : 'http://neverssl.com/';
+    $('signinlink').href = url;
+  }
+  if (s.upstream && s.upstream.dns_reason === 'fallback') {
+    $('listinfo').textContent += ' \u00b7 using the network\u2019s DNS (' + s.upstream.dns + '); this network blocks outside DNS';
+  }
 
   // Software / updates
   if (s.update) {
@@ -315,6 +361,7 @@ document.querySelectorAll('[data-pause]').forEach(b => b.onclick = async () => {
   await post('/api/pause', {minutes: b.dataset.pause}); poll();
 });
 $('resume').onclick = async () => { await post('/api/pause', {minutes: 0}); };
+$('signedin').onclick = async () => { await post('/api/recheck', {}); toast('Checking...'); setTimeout(poll, 4000); };
 $('checknow').onclick = async () => { $('checknow').disabled = true; await post('/api/update', {}); setTimeout(poll, 500); };
 
 // ---- overview lists ---------------------------------------------------
@@ -432,11 +479,18 @@ function choose(net, btn) {
   document.querySelectorAll('#netlist button').forEach(b => b.setAttribute('aria-pressed', b === btn));
   $('form').classList.remove('hidden');
   $('otherBox').classList.toggle('hidden', !net.other);
+  $('otherEnt').checked = false;
   $('pwBox').classList.toggle('hidden', !net.other && !net.secure);
+  showEnterprise(!!net.enterprise);
   $('pwFor').textContent = net.other ? 'this network' : net.ssid;
   $('pw').value = ''; setMsg('');
-  (net.other ? $('ssid') : net.secure ? $('pw') : $('go')).focus();
+  (net.other ? $('ssid') : net.enterprise ? $('user') : net.secure ? $('pw') : $('go')).focus();
 }
+function showEnterprise(on) {
+  $('entBox').classList.toggle('hidden', !on);
+  if (on) $('pwBox').classList.remove('hidden');
+}
+$('otherEnt').onchange = () => showEnterprise($('otherEnt').checked);
 function addNet(list, label, tag, onClick, opts) {
   const li = el('li'), b = el('button'); b.type = 'button';
   b.appendChild(el('span', 'name', label));
@@ -454,8 +508,7 @@ async function scan() {
     if (!j.ok) throw new Error(j.error);
     if (!j.networks.length) list.appendChild(el('li', 'empty', 'No networks found.'));
     for (const n of j.networks) {
-      if (n.enterprise) addNet(list, n.ssid, 'enterprise · not supported', null, {rssi: n.rssi, disabled: true});
-      else addNet(list, n.ssid, n.secure ? '\u{1F512}' : 'open', b => choose(n, b), {rssi: n.rssi});
+      addNet(list, n.ssid, n.enterprise ? 'work / school' : n.secure ? '\u{1F512}' : 'open', b => choose(n, b), {rssi: n.rssi});
     }
   } catch (e) { list.replaceChildren(el('li', 'empty', 'Scan failed. Tap Scan to try again.')); }
   addNet(list, 'Other network...', '', b => choose({other: true}, b));
@@ -464,11 +517,18 @@ async function scan() {
 $('form').onsubmit = async ev => {
   ev.preventDefault();
   const ssid = chosen.other ? $('ssid').value : chosen.ssid, pw = $('pw').value;
+  const ent = chosen.other ? $('otherEnt').checked : !!chosen.enterprise;
   if (!ssid) { setMsg('Enter the network name.', 'bad'); return; }
-  if (pw && pw.length < 8) { setMsg('Wi-Fi passwords are at least 8 characters.', 'bad'); return; }
-  $('go').disabled = true; setMsg('Connecting... this takes up to 30 seconds.');
+  const data = {ssid, password: pw};
+  if (ent) {
+    if (!$('user').value.trim()) { setMsg('Enter your username.', 'bad'); return; }
+    if (!pw) { setMsg('Enter your password.', 'bad'); return; }
+    Object.assign(data, {enterprise: '1', username: $('user').value.trim(), identity: $('ident').value.trim(),
+                         domain: $('domain').value.trim(), noverify: $('noverify').checked ? '1' : '0'});
+  } else if (pw && pw.length < 8) { setMsg('Wi-Fi passwords are at least 8 characters.', 'bad'); return; }
+  $('go').disabled = true; setMsg('Connecting... this takes up to ' + (ent ? '60' : '30') + ' seconds.');
   try {
-    const j = await post('/api/connect', {ssid, password: pw});
+    const j = await post('/api/connect', data);
     if (!j.ok) { setMsg(j.error, 'bad'); $('go').disabled = false; return; }
     watching = ssid;
   } catch (e) { setMsg('Could not reach PocketHole.', 'bad'); $('go').disabled = false; }

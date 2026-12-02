@@ -10,6 +10,7 @@
 #include "classifier.h"
 #include "controls.h"
 #include "updater.h"
+#include "uplink_probe.h"
 #include "devstats.h"
 #include "esp_heap_caps.h"
 #include "creds_store.h"
@@ -26,8 +27,8 @@
 static const char *TAG = "portal";
 
 #define SCAN_MAX      20
-#define FORM_MAX      256
-#define STATUS_JSON_MAX 2048  // worst case: 2 fully-escaped SSIDs + error + stats
+#define FORM_MAX      768  // enterprise sign-in: ssid + user + password + identity + domain
+#define STATUS_JSON_MAX 3072  // worst case: 2 fully-escaped SSIDs + error + stats
 #define SSID_JSON_MAX (CREDS_SSID_MAX * 6 + 1)  // worst case: every byte \uXXXX
 
 extern const char portal_html_start[] asm("_binary_portal_html_start");
@@ -92,6 +93,13 @@ static esp_err_t handle_status(httpd_req_t *req)
     updater_get_status(&up);
     char up_result[sizeof(up.result) * 2];
     json_escape(up.result, strlen(up.result), up_result, sizeof(up_result));
+    char portal_url[200], portal_esc[400];
+    uplink_probe_portal_url(portal_url, sizeof(portal_url));
+    json_escape(portal_url, strlen(portal_url), portal_esc, sizeof(portal_esc));
+    esp_ip4_addr_t dns_ip;
+    dns_upstream_reason_t dns_reason;
+    dns_proxy_upstream(&dns_ip.addr, &dns_reason);
+    static const char *const dns_reasons[] = {"primary", "signin", "fallback"};
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -116,7 +124,9 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"us\":%lu},\"paused_s\":%lu,\"clients\":%d,"
              "\"update\":{\"enabled\":%s,\"checking\":%s,\"ago\":%ld,\"result\":\"%s\","
              "\"fw\":\"%s\",\"fw_avail\":\"%s\",\"list\":%lu,\"list_avail\":%lu,"
-             "\"model\":%lu,\"model_avail\":%lu}}",
+             "\"model\":%lu,\"model_avail\":%lu},"
+             "\"upstream\":{\"state\":\"%s\",\"portal\":\"%s\",\"dns\":\"" IPSTR "\","
+             "\"dns_reason\":\"%s\",\"enterprise\":%s}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -135,7 +145,9 @@ static esp_err_t handle_status(httpd_req_t *req)
              up.last_check_s ? (long)(esp_timer_get_time() / 1000000 - up.last_check_s) : -1L,
              up_result, up.fw_running, up.fw_available, (unsigned long)bl.serial,
              (unsigned long)up.list_available, (unsigned long)ai.serial,
-             (unsigned long)up.model_available);
+             (unsigned long)up.model_available,
+             uplink_state_name(uplink_probe_state()), portal_esc, IP2STR(&dns_ip),
+             dns_reasons[dns_reason < 3 ? dns_reason : 0], st.enterprise ? "true" : "false");
     esp_err_t r = send_json(req, body);
     free(body);
     return r;
@@ -203,22 +215,39 @@ static int read_body(httpd_req_t *req, char *buf, size_t sz)
 static esp_err_t handle_connect(httpd_req_t *req)
 {
     char form[FORM_MAX];
-    char ssid[CREDS_SSID_MAX + 1];
-    char pass[CREDS_PASS_MAX + 1];
+    static wifi_creds_t cr;  // httpd runs one request at a time
+    memset(&cr, 0, sizeof(cr));
     if (read_body(req, form, sizeof(form)) < 0) {
         return send_result(req, false, "Bad request");
     }
-    if (!form_get_field(form, "ssid", ssid, sizeof(ssid)) || ssid[0] == '\0') {
+    if (!form_get_field(form, "ssid", cr.ssid, sizeof(cr.ssid)) || cr.ssid[0] == '\0') {
         return send_result(req, false, "Network name is missing or longer than 32 bytes");
     }
-    if (!form_get_field(form, "password", pass, sizeof(pass))) {
-        pass[0] = '\0';
+    if (!form_get_field(form, "password", cr.pass, sizeof(cr.pass))) {
+        cr.pass[0] = '\0';
     }
-    size_t plen = strlen(pass);
-    if (plen > 0 && plen < 8) {
-        return send_result(req, false, "Wi-Fi passwords are at least 8 characters");
+    char flag[4] = "";
+    form_get_field(form, "enterprise", flag, sizeof(flag));
+    cr.enterprise = flag[0] == '1';
+    if (cr.enterprise) {
+        if (!form_get_field(form, "username", cr.eap_user, sizeof(cr.eap_user)) || !cr.eap_user[0]) {
+            return send_result(req, false, "Enter your username");
+        }
+        if (!cr.pass[0]) {
+            return send_result(req, false, "Enter your password");
+        }
+        form_get_field(form, "identity", cr.eap_identity, sizeof(cr.eap_identity));
+        form_get_field(form, "domain", cr.eap_domain, sizeof(cr.eap_domain));
+        flag[0] = '\0';
+        form_get_field(form, "noverify", flag, sizeof(flag));
+        cr.eap_no_verify = flag[0] == '1';
+    } else {
+        size_t plen = strlen(cr.pass);
+        if (plen > 0 && plen < 8) {
+            return send_result(req, false, "Wi-Fi passwords are at least 8 characters");
+        }
     }
-    esp_err_t err = wifi_bridge_try_connect(ssid, pass);
+    esp_err_t err = wifi_bridge_try_connect(&cr);
     if (err == ESP_ERR_INVALID_STATE) {
         return send_result(req, false, "Already connecting, please wait");
     }
@@ -490,6 +519,12 @@ static esp_err_t handle_allow_post(httpd_req_t *req)
     return send_result(req, err == ESP_OK, err == ESP_OK ? NULL : "Couldn't save");
 }
 
+static esp_err_t handle_recheck(httpd_req_t *req)
+{
+    uplink_probe_recheck();
+    return send_result(req, true, NULL);
+}
+
 static esp_err_t handle_update(httpd_req_t *req)
 {
     updater_check_now();
@@ -561,7 +596,7 @@ esp_err_t portal_start(void)
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;   // captive checks open many short connections
     cfg.max_open_sockets = 6;
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 20;
 
     httpd_handle_t server;
     esp_err_t err = httpd_start(&server, &cfg);
@@ -583,6 +618,7 @@ esp_err_t portal_start(void)
         {.uri = "/api/pause", .method = HTTP_POST, .handler = handle_pause},
         {.uri = "/api/device", .method = HTTP_POST, .handler = handle_device_name},
         {.uri = "/api/update", .method = HTTP_POST, .handler = handle_update},
+        {.uri = "/api/recheck", .method = HTTP_POST, .handler = handle_recheck},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(server, &routes[i]);

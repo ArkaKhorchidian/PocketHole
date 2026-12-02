@@ -36,12 +36,47 @@ typedef struct {
     uint16_t client_id;
     uint16_t upstream_id;
     struct sockaddr_in client;
+    uint32_t upstream;       // resolver this query went to (network byte order)
     int64_t sent_at;
     dns_query_t q;           // kept so we can SERVFAIL on timeout
     uint8_t head[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
 } pending_t;
 
 static dns_proxy_config_t s_cfg;
+
+// Upstream resolver choice. 1.1.1.1 (or the configured one) normally; the
+// network's own DNS while a sign-in page is pending, or for a while when the
+// network blocks outside resolvers. Only touched by the DNS task.
+#define PRIMARY_FAILS_TO_FALL_BACK 4
+#define FALLBACK_HOLD_US           (10LL * 60 * 1000 * 1000)
+static uint32_t s_primary;
+static int s_primary_fails;
+static int64_t s_fallback_until;
+static volatile uint32_t s_upstream_now;      // for the dashboard
+static volatile uint8_t s_upstream_reason;    // dns_upstream_reason_t
+
+static uint32_t choose_upstream(bool passthrough)
+{
+    uint32_t net = s_cfg.network_dns ? s_cfg.network_dns() : 0;
+    uint32_t pick = s_primary;
+    uint8_t why = DNS_UPSTREAM_PRIMARY;
+    if (net && passthrough) {
+        pick = net;  // sign-in pages often only work with their own DNS
+        why = DNS_UPSTREAM_SIGNIN;
+    } else if (net && esp_timer_get_time() < s_fallback_until) {
+        pick = net;
+        why = DNS_UPSTREAM_FALLBACK;
+    }
+    s_upstream_now = pick;
+    s_upstream_reason = why;
+    return pick;
+}
+
+void dns_proxy_upstream(uint32_t *addr, dns_upstream_reason_t *reason)
+{
+    *addr = s_upstream_now ? s_upstream_now : s_primary;
+    *reason = (dns_upstream_reason_t)s_upstream_reason;
+}
 // Allow-list and device stats are changed/read from other tasks (portal,
 // display) while the DNS task uses them.
 static const hashset_t *s_allow;
@@ -125,6 +160,14 @@ static void expire_pending(int srv)
         }
         p->in_use = false;
         s_stats.upstream_timeouts++;
+        // Some networks (offices, schools) drop DNS to outside resolvers.
+        if (p->upstream == s_primary && ++s_primary_fails >= PRIMARY_FAILS_TO_FALL_BACK &&
+            now >= s_fallback_until && s_cfg.network_dns && s_cfg.network_dns()) {
+            s_fallback_until = now + FALLBACK_HOLD_US;
+            s_primary_fails = 0;
+            ESP_LOGW(TAG, "%s isn't answering; using the network's DNS for 10 min",
+                     CONFIG_POCKETHOLE_UPSTREAM_DNS);
+        }
     }
 }
 
@@ -263,7 +306,10 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         return;
     }
     // Paused from the dashboard or the screen: let everything through.
-    bool paused = s_cfg.paused && s_cfg.paused();
+    // Paused by the user, or the upstream Wi-Fi's sign-in page is pending:
+    // let everything through (the sign-in page may need "tracker" domains).
+    bool passthrough = s_cfg.passthrough && s_cfg.passthrough();
+    bool paused = passthrough || (s_cfg.paused && s_cfg.paused());
     if (paused && (v == VERDICT_BLOCK || v == VERDICT_BLOCK_DOH)) {
         s_stats.paused++;
         v = VERDICT_ALLOWED;
@@ -315,13 +361,16 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
     p->upstream_id = new_upstream_id();
     p->client = *from;
     p->sent_at = esp_timer_get_time();
+    p->upstream = choose_upstream(passthrough);
     p->q = q;
     size_t head_len = q.question_end < sizeof(p->head) ? q.question_end : sizeof(p->head);
     memcpy(p->head, buf, head_len);
 
     buf[0] = (uint8_t)(p->upstream_id >> 8);
     buf[1] = (uint8_t)p->upstream_id;
-    if (send(up, buf, len, 0) < 0) {
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(DNS_PORT),
+                             .sin_addr.s_addr = p->upstream};
+    if (sendto(up, buf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
         ESP_LOGW(TAG, "upstream send failed (errno %d)", errno);
         p->sent_at = 0;  // let expire_pending() SERVFAIL it right away
         return;
@@ -330,7 +379,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
     ESP_LOGD(TAG, "FWD %s (type %u)", q.qname, q.qtype);
 }
 
-static void handle_upstream_answer(int srv, uint8_t *buf, int len)
+static void handle_upstream_answer(int srv, uint8_t *buf, int len, uint32_t from)
 {
     if (len < DNS_HEADER_LEN) {
         return;
@@ -338,7 +387,11 @@ static void handle_upstream_answer(int srv, uint8_t *buf, int len)
     uint16_t id = (uint16_t)((buf[0] << 8) | buf[1]);
     for (int i = 0; i < PENDING_SLOTS; i++) {
         pending_t *p = &s_pending[i];
-        if (p->in_use && p->upstream_id == id) {
+        // Must come from the resolver we asked (anti-spoofing).
+        if (p->in_use && p->upstream_id == id && p->upstream == from) {
+            if (from == s_primary) {
+                s_primary_fails = 0;
+            }
             buf[0] = (uint8_t)(p->client_id >> 8);
             buf[1] = (uint8_t)p->client_id;
             sendto(srv, buf, len, 0, (struct sockaddr *)&p->client, sizeof(p->client));
@@ -367,22 +420,11 @@ static int open_server_socket(void)
     return s;
 }
 
+// Unconnected: queries go to whichever resolver choose_upstream() picks.
 static int open_upstream_socket(void)
 {
-    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s < 0) {
-        return -1;
-    }
-    struct sockaddr_in addr = {
-        .sin_family = AF_INET,
-        .sin_port = htons(DNS_PORT),
-        .sin_addr.s_addr = inet_addr(CONFIG_POCKETHOLE_UPSTREAM_DNS),
-    };
-    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(s);
-        return -1;
-    }
-    return s;
+    s_primary = inet_addr(CONFIG_POCKETHOLE_UPSTREAM_DNS);
+    return socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 }
 
 static void dns_task(void *arg)
@@ -409,9 +451,11 @@ static void dns_task(void *arg)
         int r = select(maxfd, &rfds, NULL, NULL, &tv);
 
         if (r > 0 && FD_ISSET(up, &rfds)) {
-            int n = recv(up, buf, sizeof(buf), 0);
+            struct sockaddr_in src;
+            socklen_t srclen = sizeof(src);
+            int n = recvfrom(up, buf, sizeof(buf), 0, (struct sockaddr *)&src, &srclen);
             if (n > 0) {
-                handle_upstream_answer(srv, buf, n);
+                handle_upstream_answer(srv, buf, n, src.sin_addr.s_addr);
             }
         }
         if (r > 0 && FD_ISSET(srv, &rfds)) {

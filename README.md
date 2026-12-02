@@ -39,7 +39,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 firmware/                     ESP-IDF v5.5 project
   main/
     main.c                    boot: NVS, netif, blocklist, start bridge + DNS + portal
-    wifi_bridge.c             SoftAP + STA, NAPT, DHCP DNS, trial-then-save credential switching
+    wifi_bridge.c             SoftAP + STA, NAPT, DHCP DNS, trial-then-save switching, 802.1X
     dns_proxy.c               UDP/53 proxy: captive -> portal IP, block -> sinkhole, else forward
     creds_store.c             upstream SSID/password in NVS
     blocklist_store.c         mmap + verify the flash list (seed-list fallback), size the Bloom filter
@@ -48,6 +48,7 @@ firmware/                     ESP-IDF v5.5 project
     classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
     controls.c                allow-list (NVS, live swap), pause timer, device nicknames
     updater.c                 signed manifest check; blocklist A/B swap, model write, HTTPS OTA
+    uplink_probe.c            detects upstream sign-in pages (hotel / campus captive portals)
     update_pubkey.pem         public key that update manifests must be signed with
     lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
@@ -355,12 +356,38 @@ bump `PROJECT_VER`, push, and run the workflow (or wait for the next daily run).
 - **Credentials** are tried live: `POST /api/connect` swaps the station config, and on
   `GOT_IP` they are written to NVS. Three failed attempts, two rejected passwords, or 30 s
   without an IP mark the attempt failed and restore the previous network.
-- **Limits:** WPA2/WPA3-Personal and open networks only. Enterprise networks (eduroam, most
-  campus Wi-Fi) are listed but disabled. Upstream networks with their own captive login page
-  (hotels) aren't handled yet. The portal isn't password-protected beyond the AP password.
+- **Network types:** open, WPA2/WPA3-Personal, and WPA2/WPA3-Enterprise (eduroam and most campus
+  Wi-Fi). Enterprise networks take a username and password (PEAP or TTLS with MSCHAPv2), plus
+  optional anonymous identity and server domain. The RADIUS server's certificate is checked
+  against the public CA bundle and, if given, the domain, so a fake access point can't harvest
+  the password. Certificate dates aren't checked, since there's no clock before the device is
+  online. If your school uses a private CA, the Advanced option "Don't check the server
+  certificate" connects anyway, less safely.
+- The portal isn't password-protected beyond the AP password.
+
+## Upstream sign-in pages and DNS fallback
+
+Hotel, airport and some campus networks show a login page before letting anyone online.
+`uplink_probe.c` fetches `http://connectivitycheck.gstatic.com/generate_204` over the uplink,
+the same check Android uses: right after connecting, every 30 s while a sign-in is pending, and
+every 10 min otherwise.
+
+- **Empty 204:** online, normal filtering.
+- **A redirect or a page instead:** *sign-in needed.* PocketHole steps aside: nothing is
+  blocked, and DNS goes to the network's own server, since login pages often only work with it.
+  Your phone's normal "sign in to network" sheet then shows the hotel's page, or use the
+  dashboard's **Open the sign-in page**. The network sees all traffic coming from PocketHole's
+  MAC, so signing in once gets every device online. The next check sees the 204 and blocking
+  resumes; **I've signed in** checks right away. The screen shows "Sign in" in amber meanwhile.
+- **Nothing at all:** "connected, but no internet", re-checked every minute.
+
+Separately, if 1.1.1.1 stops answering (4 timeouts in a row) while the network has its own DNS
+server, as on some office and school networks, PocketHole uses the network's DNS for 10 minutes
+before trying 1.1.1.1 again. Filtering continues either way, because the blocking happens in
+PocketHole, not the resolver. The dashboard notes when this is in effect.
 
 ## Next milestones
 
 1. **Dashboard PIN** for shared networks, plus persisting stats across reboots.
-2. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
-   WPA2-Enterprise (PEAP/MSCHAPv2) credentials in the portal.
+2. **Encrypted upstream DNS** (DNS-over-HTTPS from PocketHole to the resolver), so the network
+   can't see or tamper with lookups.

@@ -145,6 +145,11 @@ int main(void)
     shot(disp, &m, UI_PAGE_CONTROLS, "6c_controls_paused");
     shot(disp, &m, UI_PAGE_HOME, "6d_home_paused");
     m.paused_s = 0;
+    m.signin_needed = true;
+    strcpy(m.ssid, "Hotel Guest WiFi");
+    shot(disp, &m, UI_PAGE_HOME, "6e_home_signin");
+    m.signin_needed = false;
+    strcpy(m.ssid, "Columbia University");
 
     m.uplink = UI_UPLINK_OFFLINE;
     m.recent_count = 0;

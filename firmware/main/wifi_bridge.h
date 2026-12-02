@@ -18,6 +18,7 @@ typedef struct {
     bool configured;            // we have upstream credentials to use
     bool connected;             // station has an IP
     char ssid[CREDS_SSID_MAX + 1];
+    bool enterprise;            // 802.1X network
     esp_ip4_addr_t ip;
     int8_t rssi;
     bool captive;               // DNS is answering with the portal address
@@ -29,12 +30,12 @@ typedef struct {
 
 // Start SoftAP + station, enable NAPT on the AP, and make DHCP hand out the
 // ESP32 itself as the clients' DNS server. Pass ssid = NULL (or "") to start
-// unconfigured, in which case the setup portal takes over.
-esp_err_t wifi_bridge_start(const char *ssid, const char *pass);
+// unconfigured (NULL or empty SSID), in which case the setup portal takes over.
+esp_err_t wifi_bridge_start(const wifi_creds_t *creds);
 
 // Try new upstream credentials. They are saved to NVS only once the station
 // gets an IP; on failure the previous network (if any) is restored.
-esp_err_t wifi_bridge_try_connect(const char *ssid, const char *pass);
+esp_err_t wifi_bridge_try_connect(const wifi_creds_t *creds);
 
 // Blocking scan. Returns the number of unique SSIDs written to `out`,
 // strongest first, or -1 on error.
@@ -52,3 +53,6 @@ bool wifi_bridge_uplink_ready(void);
 uint32_t wifi_bridge_ap_ip(void);
 
 esp_netif_t *wifi_bridge_ap_netif(void);
+
+// DNS server the upstream network handed out by DHCP (network byte order), or 0.
+uint32_t wifi_bridge_network_dns(void);

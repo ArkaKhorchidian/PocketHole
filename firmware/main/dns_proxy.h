@@ -29,6 +29,11 @@ typedef struct {
     bool (*captive_active)(void);
     // While this returns true nothing is blocked (opt-out canaries still apply).
     bool (*paused)(void);
+    // While this returns true (upstream sign-in page pending), nothing is
+    // blocked and queries go to the network's own DNS.
+    bool (*passthrough)(void);
+    // The upstream network's DNS server from DHCP (network byte order), 0 if none.
+    uint32_t (*network_dns)(void);
     uint32_t portal_ip;          // network byte order
 } dns_proxy_config_t;
 
@@ -43,6 +48,15 @@ const hashset_t *dns_proxy_set_allowlist(const hashset_t *allow);
 // Swap in a new blocklist (cloud update); returns the previous one, which
 // is no longer in use once this returns.
 const hashset_t *dns_proxy_set_blocklist(const hashset_t *block);
+
+typedef enum {
+    DNS_UPSTREAM_PRIMARY = 0,  // CONFIG_POCKETHOLE_UPSTREAM_DNS
+    DNS_UPSTREAM_SIGNIN,       // network's DNS while its sign-in page is pending
+    DNS_UPSTREAM_FALLBACK,     // network's DNS because the primary wasn't answering
+} dns_upstream_reason_t;
+
+// Resolver currently in use, and why.
+void dns_proxy_upstream(uint32_t *addr, dns_upstream_reason_t *reason);
 
 // Copy of the per-device statistics.
 void dns_proxy_devstats_snapshot(devstats_t *out);
