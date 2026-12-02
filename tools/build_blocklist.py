@@ -52,7 +52,7 @@ DEFAULT_ALLOW = REPO / "tools" / "allowlist.txt"
 
 DEFAULT_SOURCES = [
     "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
-    "https://small.oisd.nl/domainswild",
+    "https://big.oisd.nl/domainswild",
     "https://easylist.to/easylist/easyprivacy.txt",
     "https://easylist.to/easylist/easylist.txt",
 ]
@@ -244,7 +244,7 @@ def write_image(path: Path, hashes: list[int], serial: int):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", action="append", help="file or URL (repeatable); default: StevenBlack, OISD small, EasyPrivacy, EasyList")
+    ap.add_argument("--source", action="append", help="file or URL (repeatable); default: StevenBlack, OISD big, EasyPrivacy, EasyList")
     ap.add_argument("--allow", action="append", type=Path, help=f"allow-list file (repeatable); default: {DEFAULT_ALLOW.relative_to(REPO)}")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--txt", type=Path, help="also write the final domain list here (for review)")

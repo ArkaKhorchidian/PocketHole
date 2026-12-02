@@ -39,12 +39,13 @@ menu "PocketHole"
 
     config POCKETHOLE_BLOOM_KB
         int "Bloom filter size in RAM (KB, 0 = off)"
-        range 0 160
-        default 64
+        range 0 4096
+        default 512
         help
-            RAM prefilter in front of the flash blocklist. 64 KB gives about
-            3 bits per domain for a 170k list. It is shrunk automatically if
-            the heap can't spare it after Wi-Fi starts.
+            Prefilter in front of the flash blocklist, placed in PSRAM when
+            available. 512 KB gives ~15 bits per domain for a 280k list
+            (about 0.1% false positives). Shrunk automatically if the heap
+            can't spare it.
 
     config POCKETHOLE_BLOCK_TTL
         int "TTL (seconds) for sinkholed answers"

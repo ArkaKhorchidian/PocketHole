@@ -1,13 +1,27 @@
-CONFIG_IDF_TARGET="esp32"
+# Waveshare ESP32-S3-Touch-AMOLED-1.8: ESP32-S3R8, 16 MB flash, 8 MB octal PSRAM
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
-# Feather HUZZAH32: 4 MB flash
-CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Octal PSRAM, added to the heap. Large buffers (the Bloom filter, later the
+# display framebuffer) go there; Wi-Fi/lwIP may spill into it too, keeping
+# internal RAM free for DMA and stacks.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+
+# The board's USB-C goes straight to the S3's USB Serial/JTAG (no UART bridge)
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
 # Route AP clients through the station uplink
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
 
-# Headroom for DNS + (later) web server sockets
+# Headroom for DNS + web server sockets
 CONFIG_LWIP_MAX_SOCKETS=16

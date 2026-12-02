@@ -16,7 +16,7 @@
 static const char *TAG = "blocklist";
 
 #define BLOCKLIST_SUBTYPE   0x40
-#define HEAP_RESERVE_BYTES  (48 * 1024)  // leave room for sockets, httpd, TLS later
+#define HEAP_RESERVE_BYTES  (48 * 1024)  // internal RAM left for sockets, httpd, TLS
 #define BLOOM_MIN_BYTES     (4 * 1024)
 
 static blocklist_info_t s_info = {.flash_status = "not loaded"};
@@ -98,9 +98,20 @@ void blocklist_attach_bloom(hashset_t *set)
         return;  // binary search over a tiny list is already trivial
     }
     size_t want = (size_t)CONFIG_POCKETHOLE_BLOOM_KB * 1024;
-    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
-    size_t free_total = heap_caps_get_free_size(MALLOC_CAP_8BIT);
-    size_t can = free_total > HEAP_RESERVE_BYTES ? free_total - HEAP_RESERVE_BYTES : 0;
+    if (want == 0) {
+        return;
+    }
+    // Prefer PSRAM: it's plentiful and the filter isn't latency-critical. Fall
+    // back to internal RAM, keeping a reserve for the network stack.
+    uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    size_t reserve = 0;
+    if (heap_caps_get_free_size(caps) < BLOOM_MIN_BYTES) {
+        caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        reserve = HEAP_RESERVE_BYTES;
+    }
+    size_t largest = heap_caps_get_largest_free_block(caps);
+    size_t free_total = heap_caps_get_free_size(caps);
+    size_t can = free_total > reserve ? free_total - reserve : 0;
     size_t bytes = want;
     if (bytes > can) bytes = can;
     if (bytes > largest) bytes = largest;
@@ -110,7 +121,8 @@ void blocklist_attach_bloom(hashset_t *set)
                  (unsigned)free_total, (unsigned)largest);
         return;
     }
-    uint8_t *bits = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    const char *where = (caps & MALLOC_CAP_SPIRAM) ? "PSRAM" : "internal RAM";
+    uint8_t *bits = heap_caps_malloc(bytes, caps);
     if (!bits) {
         ESP_LOGW(TAG, "no Bloom filter: allocation of %u B failed", (unsigned)bytes);
         return;
@@ -127,9 +139,9 @@ void blocklist_attach_bloom(hashset_t *set)
 
     s_info.bloom_bytes = (uint32_t)bytes;
     s_info.bloom_k = k;
-    ESP_LOGI(TAG, "Bloom filter: %u KB, k=%u, %.1f bits/domain, built in %lld ms; "
+    ESP_LOGI(TAG, "Bloom filter: %u KB in %s, k=%u, %.1f bits/domain, built in %lld ms; "
                   "miss lookup %lu ns -> %lu ns",
-             (unsigned)(bytes / 1024), k, (double)nbits / set->count, build_ms,
+             (unsigned)(bytes / 1024), where, k, (double)nbits / set->count, build_ms,
              (unsigned long)before_ns, (unsigned long)after_ns);
     if (bytes < want) {
         ESP_LOGW(TAG, "Bloom filter shrunk from %u KB to fit the heap", (unsigned)(want / 1024));

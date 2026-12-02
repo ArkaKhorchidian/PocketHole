@@ -1,11 +1,23 @@
 # PocketHole
 
-A plug-and-play ad-blocking Wi-Fi access point on the ESP32 (Adafruit Feather HUZZAH32).
+A plug-and-play ad-blocking Wi-Fi access point on the ESP32-S3.
 PocketHole joins an existing Wi-Fi network as a station, rebroadcasts its own SSID, and answers
 every DNS lookup from its clients. Ad and tracker domains resolve to `0.0.0.0` / `::`; everything
 else goes to the upstream resolver.
 
 EECS E4764 Fall '26 AIoT, Group 15: Andre Mai, Arka Khorchidian, Kristian Dimitrov Nikolov.
+
+## Hardware
+
+[Waveshare ESP32-S3-Touch-AMOLED-1.8](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.8)
+(Amazon ASIN X004JBN0S1): ESP32-S3R8 with 8 MB octal PSRAM, 16 MB flash, a 368×448 AMOLED touch
+screen, PMU, IMU, RTC and audio codec. Only the S3, flash, PSRAM and Wi-Fi are used so far. The
+display and touch controllers differ between board revisions (SH8601 + FT3168 vs CO5300 +
+CST820), so check yours before the display work.
+
+The milestone 1 to 3 code was written for an Adafruit Feather HUZZAH32 (classic ESP32, 4 MB) and
+ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults` and
+`partitions.csv`.
 
 ## Status
 
@@ -14,8 +26,8 @@ EECS E4764 Fall '26 AIoT, Group 15: Andre Mai, Arka Khorchidian, Kristian Dimitr
 | Wi-Fi bridge (AP + STA, lwIP NAPT) | ✅ milestone 1 |
 | DNS ad & tracker blocking (UDP 53 proxy, suffix match) | ✅ milestone 1 |
 | Zero-config captive setup portal | ✅ milestone 2 |
-| 100k+ domain blocklist in flash + Bloom filter | ✅ milestone 3: ~150k domains, 64 KB Bloom filter |
-| On-device TinyML classifier | ⏳ partition reserved (`model`, 64 KB) |
+| 100k+ domain blocklist in flash + Bloom filter | ✅ milestone 3: ~278k domains, 512 KB Bloom filter in PSRAM |
+| On-device TinyML classifier | ⏳ partition reserved (`model`, 1 MB) |
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ⏳ |
 | Cloud sync & OTA | ⏳ dual OTA slots in partition table |
 | Dashboard & controls | 🟡 portal shows uplink + query/block counts; per-device stats, allow-list, LED to come |
@@ -39,7 +51,7 @@ firmware/                     ESP-IDF v5.5 project
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
-  partitions.csv              4 MB: nvs, 2x 1.25 MB OTA, 1.31 MB blocklist, 64 KB model
+  partitions.csv              16 MB: 2x 3 MB OTA, 4 MB blocklist (+4 MB spare slot), 1 MB model, storage
   blocklist/                  generated image (git-ignored)
 tools/
   build_blocklist.py          merge public lists -> firmware/blocklist/blocklist.bin
@@ -56,13 +68,18 @@ python3 tools/build_blocklist.py          # download + merge lists (~1 min)
 . ~/esp/esp-idf-v5.5.6/export.sh
 cd firmware
 idf.py build
-idf.py -p /dev/cu.usbserial-XXXX flash monitor   # app + blocklist
+idf.py -p /dev/cu.usbmodem* flash monitor        # app + blocklist
 ```
 
 To refresh only the list later: rerun `tools/build_blocklist.py`, then
-`idf.py -p /dev/cu.usbserial-XXXX blocklist-flash` (about 15 s, settings in NVS are kept).
+`idf.py -p /dev/cu.usbmodem* blocklist-flash` (settings in NVS are kept).
 If no list has been built, the build writes an empty image and the device uses the ~45-domain
 built-in seed list.
+
+The board's USB-C connects straight to the S3's USB Serial/JTAG, so it shows up as
+`/dev/cu.usbmodem…` with no driver. If flashing can't connect, hold **BOOT**, tap **RESET**, release
+BOOT, then retry. The first build after cloning needs `idf.py set-target esp32s3` (or just
+`idf.py build`, which picks the target up from `sdkconfig.defaults`).
 
 > macOS note: if `export.sh` complains about a missing Python venv or SSL certificates, the
 > python.org Python is shadowing Homebrew's. Prefix the shell with
@@ -101,7 +118,7 @@ an image built by the Python tool from `tests/host/fixtures/` (hosts, domains an
 
 ## How the blocklist works
 
-`tools/build_blocklist.py` downloads StevenBlack hosts, OISD small, EasyPrivacy and EasyList
+`tools/build_blocklist.py` downloads StevenBlack hosts, OISD big, EasyPrivacy and EasyList
 (or any `--source` files/URLs). It understands hosts, plain/wildcard domain, and Adblock `||host^`
 syntax. Adblock rules with paths, options or cosmetic selectors are skipped, because DNS can only
 block whole host names. It then:
@@ -114,16 +131,17 @@ block whole host names. It then:
 4. writes a sorted array of 64-bit FNV-1a hashes with a 32-byte header (magic, version, count,
    build time, CRC-32, serial).
 
-Today's defaults give ~150k domains, 87% of the 1.31 MB partition (capacity 172k).
+Today's defaults give ~278k domains (2.2 MB), 53% of the 4 MB partition (capacity 524k).
 
 At boot the firmware memory-maps the partition, checks magic, size, CRC and sort order, and uses
 the hash array straight from flash with no copy into RAM. After Wi-Fi starts it builds a Bloom
-filter (`CONFIG_POCKETHOLE_BLOOM_KB`, default 64 KB, shrunk automatically if the heap is tight),
+filter in PSRAM (`CONFIG_POCKETHOLE_BLOOM_KB`, default 512 KB ≈ 15 bits/domain, ~0.1% false
+positives; falls back to internal RAM and shrinks if needed),
 so most lookups for unlisted names skip flash entirely. The boot log prints the verify time,
 the Bloom size and the measured miss-lookup time with and without the filter. Each DNS query
 checks the name and every parent (`a.b.ads.com` → `b.ads.com` → `ads.com` → `com`).
 
-With 64-bit hashes, the chance a lookup wrongly matches is about 150k × 4 / 2⁶⁴ ≈ 3×10⁻¹⁴ per
+With 64-bit hashes, the chance a lookup wrongly matches is about 280k × 4 / 2⁶⁴ ≈ 6×10⁻¹⁴ per
 query, which is negligible.
 
 ## How the setup portal works
