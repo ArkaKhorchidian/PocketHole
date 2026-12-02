@@ -1,10 +1,10 @@
 idf_component_register(
-    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c" "auth.c" "lv_mem_psram.c"
+    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c" "auth.c" "lv_mem_psram.c" "cardkb.c"
     INCLUDE_DIRS "." "lwip_hooks"
     EMBED_TXTFILES "portal.html" "update_pubkey.pem"
     PRIV_REQUIRES pocketcore esp_wifi esp_netif esp_event esp_timer esp_http_server
                   nvs_flash lwip esp_partition heap pocketui
-                  esp32_s3_touch_amoled_1_8 espressif__esp-tflite-micro
+                  esp32_s3_touch_amoled_1_8 espressif__esp-tflite-micro esp_driver_i2c
                   esp_http_client esp_https_ota app_update mbedtls esp_app_format wpa_supplicant esp-tls
 )
 

@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "ui_internal.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -195,6 +196,11 @@ static void build_recent(lv_obj_t *t)
     lv_obj_align(s_recent_empty, LV_ALIGN_CENTER, 0, 0);
 }
 
+const ui_actions_t *ui_actions_get(void)
+{
+    return &s_actions;
+}
+
 void ui_set_actions(const ui_actions_t *actions)
 {
     if (actions) {
@@ -372,6 +378,7 @@ void ui_create(lv_display_t *disp)
         s_dots[i] = dot(dots, 7, C_FAINT);
     }
     set_page_dots(UI_PAGE_HOME);
+    ui_wifi_build(scr);  // last, so it covers the pages
 }
 
 void ui_show_page(int page, bool animate)
@@ -581,4 +588,5 @@ void ui_update(const ui_model_t *m)
     }
     s_prev_uplink = m->uplink;
     s_have_prev = true;
+    ui_wifi_update(m);
 }

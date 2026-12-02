@@ -87,6 +87,14 @@ menu "PocketHole"
             Protects the AMOLED from burn-in. Tap to wake. The screen stays
             bright while the device is waiting to be set up.
 
+    config POCKETHOLE_CARDKB
+        bool "Pick Wi-Fi on the screen with an M5Stack CardKB keyboard"
+        default y
+        help
+            Watches the board's I2C bus (GPIO 15 SDA, GPIO 14 SCL) for a
+            CardKB (address 0x5F). Plugged in, the screen shows a Wi-Fi list
+            and a password field. Costs a probe a second while absent.
+
     config POCKETHOLE_DISPLAY_BENCH
         bool "Benchmark the screen (flip pages and log frame rates)"
         default n

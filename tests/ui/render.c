@@ -47,6 +47,33 @@ static void fake_reset_pin(void)
     s_reset_calls++;
 }
 
+static int s_scan_calls;
+static ui_wifi_creds_t s_last_conn;
+static int s_conn_calls;
+static void fake_scan(void)
+{
+    s_scan_calls++;
+}
+static void fake_connect(const ui_wifi_creds_t *c)
+{
+    s_last_conn = *c;
+    s_conn_calls++;
+}
+
+static void type(const char *t)
+{
+    for (; *t; t++) {
+        ui_key((uint8_t)*t);
+    }
+}
+
+static int s_fails;
+static void expect(bool ok, const char *what)
+{
+    printf("  %s %s\n", ok ? "ok  " : "FAIL", what);
+    s_fails += ok ? 0 : 1;
+}
+
 static void tap(int x, int y)
 {
     s_touch_pt.x = x;
@@ -100,7 +127,8 @@ int main(void)
     lv_indev_t *touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
-    static const ui_actions_t actions = {.pause = fake_pause, .reset_pin = fake_reset_pin};
+    static const ui_actions_t actions = {.pause = fake_pause, .reset_pin = fake_reset_pin,
+                                         .scan = fake_scan, .connect = fake_connect};
     ui_set_actions(&actions);
 
     ui_model_t m = {0};
@@ -184,5 +212,101 @@ int main(void)
     m.clients = 1;
     shot(disp, &m, UI_PAGE_HOME, "7_offline_home");
     shot(disp, &m, UI_PAGE_RECENT, "8_empty_recent");
+
+    // ---- keyboard Wi-Fi picker (M5Stack CardKB) ----
+    printf("keyboard picker:\n");
+    m.uplink = UI_UPLINK_ONLINE;
+    strcpy(m.ssid, "Columbia University");
+    expect(!ui_wifi_open(), "closed while no keyboard");
+    m.keyboard = true;
+    m.scan_state = UI_SCAN_RUNNING;
+    shot(disp, &m, UI_PAGE_HOME, "9a_kb_scanning");
+    expect(ui_wifi_open() && s_scan_calls == 1, "plugging the keyboard in opens the picker and scans");
+
+    static const ui_net_t nets[] = {
+        {"Columbia University", -48, false, false}, {"eduroam", -55, true, true},
+        {"Arka's iPhone", -61, true, false},        {"Hotel Guest WiFi", -70, false, false},
+        {"NETGEAR-Lab-2.4", -82, true, false},
+    };
+    memcpy(m.nets, nets, sizeof(nets));
+    m.net_count = 5;
+    m.scan_state = UI_SCAN_DONE;
+    m.scan_gen = 1;
+    shot(disp, &m, UI_PAGE_HOME, "9b_kb_list");
+
+    type("a");  // jump to the first network starting with "a"
+    ui_key(LV_KEY_ENTER);
+    type("short");
+    ui_key(LV_KEY_ENTER);
+    shot(disp, &m, UI_PAGE_HOME, "9c_kb_short_password");
+    expect(s_conn_calls == 0, "a 5-character password isn't sent");
+    for (int i = 0; i < 5; i++) {
+        ui_key(LV_KEY_BACKSPACE);
+    }
+    type("hunter22pass");
+    ui_key(LV_KEY_NEXT);  // Tab: show the password
+    shot(disp, &m, UI_PAGE_HOME, "9d_kb_password_shown");
+    ui_key(LV_KEY_ENTER);
+    expect(s_conn_calls == 1 && !strcmp(s_last_conn.ssid, "Arka's iPhone") &&
+               !strcmp(s_last_conn.pass, "hunter22pass") && !s_last_conn.enterprise,
+           "Enter connects to Arka's iPhone with the typed password");
+    m.uplink = UI_UPLINK_CONNECTING;
+    strcpy(m.ssid, "Arka's iPhone");
+    shot(disp, &m, UI_PAGE_HOME, "9e_kb_connecting");
+    m.connect_seq = 1;
+    m.attempt = UI_ATTEMPT_FAILED;
+    strcpy(m.attempt_error, "Wrong password");
+    m.uplink = UI_UPLINK_ONLINE;
+    strcpy(m.ssid, "Columbia University");
+    shot(disp, &m, UI_PAGE_HOME, "9f_kb_failed");
+    expect(ui_wifi_open(), "a failed attempt returns to the password, with the error");
+    ui_key(LV_KEY_ENTER);  // try again
+    expect(s_conn_calls == 2, "Enter retries");
+    m.connect_seq = 2;
+    m.attempt = UI_ATTEMPT_OK;
+    strcpy(m.ssid, "Arka's iPhone");
+    shot(disp, &m, UI_PAGE_HOME, "9g_kb_connected");
+    for (int i = 0; i < 30; i++) {
+        lv_tick_inc(100);
+    }
+    ui_update(&m);
+    expect(!ui_wifi_open(), "the picker closes itself after Connected");
+
+    ui_key('x');  // any key reopens it
+    expect(ui_wifi_open() && s_scan_calls == 2, "a key reopens the picker and rescans");
+    m.scan_gen = 2;
+    type("e");
+    ui_key(LV_KEY_ENTER);
+    type("ak1234");
+    ui_key(LV_KEY_ENTER);  // to the password field
+    type("s3cret!");
+    shot(disp, &m, UI_PAGE_HOME, "9h_kb_enterprise");
+    ui_key(LV_KEY_ENTER);
+    expect(s_conn_calls == 3 && s_last_conn.enterprise && !strcmp(s_last_conn.user, "ak1234") &&
+               !strcmp(s_last_conn.pass, "s3cret!") && !strcmp(s_last_conn.ssid, "eduroam"),
+           "eduroam: username + password sent as enterprise");
+    ui_key(LV_KEY_ESC);
+    expect(!ui_wifi_open(), "Esc while connecting closes the picker");
+
+    ui_key(LV_KEY_ENTER);
+    for (int i = 0; i < 6; i++) {
+        ui_key(LV_KEY_DOWN);  // past the 5 networks to "Other network..."
+    }
+    ui_key(LV_KEY_UP);
+    ui_key(LV_KEY_ENTER);
+    type("HiddenLab");
+    ui_key(LV_KEY_ENTER);
+    shot(disp, &m, UI_PAGE_HOME, "9i_kb_other");
+    ui_key(LV_KEY_ENTER);  // empty password = open network
+    expect(s_conn_calls == 4 && !strcmp(s_last_conn.ssid, "HiddenLab") && !s_last_conn.pass[0],
+           "Other network: typed name, empty password");
+
+    m.keyboard = false;
+    ui_update(&m);
+    expect(!ui_wifi_open(), "unplugging the keyboard closes the picker");
+    if (s_fails) {
+        fprintf(stderr, "FAIL: %d keyboard check(s)\n", s_fails);
+        return 1;
+    }
     return 0;
 }

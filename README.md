@@ -33,6 +33,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | Cloud sync & OTA | ✅ milestone 8: signed daily updates via GitHub Actions; A/B blocklist, model, firmware with rollback |
 | Dashboard & controls | ✅ milestone 7: per-device stats, top blocked, editable allow-list, pause (web + screen) |
 | Dashboard PIN | ✅ milestone 12: optional PIN, rate-limited sign-in, reset from the screen |
+| Keyboard Wi-Fi setup | ✅ milestone 13: optional M5Stack CardKB, pick a network and type its password on the device |
 
 ## Layout
 
@@ -49,6 +50,7 @@ firmware/                     ESP-IDF v5.5 project
     classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
     controls.c                allow-list (NVS, live swap), pause timer, device nicknames
     auth.c                    dashboard PIN (salted hash) and sessions in NVS
+    cardkb.c                  M5Stack CardKB keyboard on the shared I2C bus, hot-plug
     updater.c                 signed manifest check; blocklist A/B swap, model write, HTTPS OTA
     uplink_probe.c            detects upstream sign-in pages (hotel / campus captive portals)
     dot_client.c              DNS-over-TLS to the resolver: pipelined, keepalive, fallback
@@ -211,6 +213,33 @@ Swipe between four pages:
 - **Join:** a Wi-Fi QR code for the PocketHole network plus the portal address. With no saved
   network the screen opens here and stays at full brightness; once the uplink comes up it
   slides back to Home.
+
+### Keyboard Wi-Fi setup (M5Stack CardKB, optional)
+
+Plug an M5Stack Unit CardKB into the board's I2C bus and the screen turns into a Wi-Fi picker, so
+PocketHole can join a network without a phone:
+
+| Wire | Board |
+|---|---|
+| SDA | GPIO 15 |
+| SCL | GPIO 14 |
+| VCC / GND | 3.3 V / GND |
+
+It shares the bus with the touch controller and power chip at address `0x5F`, and can be plugged
+in or out at any time: PocketHole checks for it once a second. (The pins alone can't show it:
+the bus pull-ups keep them high either way.) Check that the CardKB doesn't pull SDA/SCL up to 5 V
+before connecting it: the ESP32-S3's pins aren't 5 V tolerant.
+
+- **List:** ↑/↓ to choose (a letter jumps to the next network starting with it), Enter to select,
+  Esc to close. The current network is ticked; "work" marks 802.1X networks. **Other network...**
+  is for hidden ones, **Scan again** rescans.
+- **Password:** type it; Tab shows or hides it, Backspace deletes, Esc goes back. Work and school
+  networks ask for a username first (↑/↓ or Enter moves between the fields).
+- **Connecting:** the same trial as the web page: the network is saved only once it works,
+  otherwise PocketHole goes back to the one it had and the screen shows why.
+
+Any key reopens the picker after it closes. No PIN is needed: like the PIN reset, holding the
+device counts as owning it. Turn it off with `CONFIG_POCKETHOLE_CARDKB`.
 
 The screen refreshes once a second and dims to 8% after `CONFIG_POCKETHOLE_DISPLAY_DIM_S` (30 s)
 without a touch, to protect the AMOLED from burn-in. A tap wakes it. If the panel fails to start,

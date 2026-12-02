@@ -6,6 +6,9 @@
 //   1 Recent    most recently blocked domains, live
 //   2 Controls  pause / resume blocking
 //   3 Join      QR code for the PocketHole Wi-Fi + portal address
+//
+// With a keyboard plugged in (M5Stack CardKB), a full-screen Wi-Fi picker
+// opens on top: choose a network, type its password, watch it connect.
 #pragma once
 
 #include <stdbool.h>
@@ -25,6 +28,36 @@ typedef enum {
     UI_RECENT_AI_FLAG,   // classifier suspicious, still allowed
 } ui_recent_kind_t;
 #define UI_NAME_LEN   64
+#define UI_NETS_MAX   12
+
+typedef struct {
+    char ssid[33];
+    int8_t rssi;
+    bool secure;            // needs a password
+    bool enterprise;        // work / school (802.1X): username + password
+} ui_net_t;
+
+typedef enum {
+    UI_SCAN_IDLE = 0,
+    UI_SCAN_RUNNING,
+    UI_SCAN_DONE,
+    UI_SCAN_FAILED,
+} ui_scan_state_t;
+
+typedef enum {
+    UI_ATTEMPT_NONE = 0,
+    UI_ATTEMPT_PENDING,     // trying the new network
+    UI_ATTEMPT_OK,          // it worked and was saved
+    UI_ATTEMPT_FAILED,      // it didn't; attempt_error says why
+} ui_attempt_t;
+
+// A network chosen on the keyboard picker.
+typedef struct {
+    char ssid[33];
+    char pass[65];
+    bool enterprise;
+    char user[65];
+} ui_wifi_creds_t;
 
 enum { UI_PAGE_HOME = 0, UI_PAGE_RECENT, UI_PAGE_CONTROLS, UI_PAGE_JOIN, UI_PAGE_COUNT };
 
@@ -55,12 +88,24 @@ typedef struct {
     uint32_t paused_s;      // seconds of pause left, 0 = blocking
     bool signin_needed;     // upstream Wi-Fi shows a login page (blocking paused)
     bool pin_set;           // dashboard PIN set (Controls offers a reset)
+
+    // Keyboard Wi-Fi picker
+    bool keyboard;              // a keyboard is plugged in
+    ui_scan_state_t scan_state;
+    uint32_t scan_gen;          // goes up each time a scan finishes
+    int net_count;
+    ui_net_t nets[UI_NETS_MAX]; // strongest first
+    uint32_t connect_seq;       // connect requests the firmware has handled
+    ui_attempt_t attempt;       // state of the latest network change
+    char attempt_error[64];
 } ui_model_t;
 
 // What the screen's buttons do; set by the firmware (NULL members are ignored).
 typedef struct {
     void (*pause)(uint32_t minutes);  // 0 = resume
     void (*reset_pin)(void);          // forgot the dashboard PIN: holding the device is enough
+    void (*scan)(void);               // start a Wi-Fi scan (results arrive in the model)
+    void (*connect)(const ui_wifi_creds_t *c);  // try a network (never blocks)
 } ui_actions_t;
 
 void ui_set_actions(const ui_actions_t *actions);
@@ -73,6 +118,13 @@ void ui_create(lv_display_t *disp);
 void ui_update(const ui_model_t *m);
 
 void ui_show_page(int page, bool animate);
+
+// A key from the keyboard: printable ASCII, or LV_KEY_UP / DOWN / LEFT /
+// RIGHT / ENTER / ESC / BACKSPACE / NEXT (Tab). Call with the LVGL lock held.
+void ui_key(uint32_t key);
+
+// True while the keyboard Wi-Fi picker is on screen.
+bool ui_wifi_open(void);
 
 // Format n with thousands separators ("12,345"), or "1.2M" past a million.
 void ui_format_count(uint32_t n, char *out, size_t out_sz);

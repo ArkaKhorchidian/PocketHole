@@ -15,6 +15,8 @@
 
 #include <string.h>
 
+#include "esp_heap_caps.h"
+
 #include "blocklist_store.h"
 #include "bypass_domains.h"
 #include "bypass_guard.h"
@@ -66,13 +68,17 @@ static void stats_task(void *arg)
         dns_proxy_get_stats(&st);
         unsigned pct = st.queries ? (unsigned)(100ULL * st.blocked / st.queries) : 0;
         ESP_LOGI(TAG, "uplink=%s%s queries=%lu blocked=%lu (%u%%) fwd=%lu captive=%lu "
-                      "timeouts=%lu dropped=%lu heap=%lu",
+                      "timeouts=%lu dropped=%lu heap=%lu internal=%u (min %u, largest %u) dma=%u",
                  wifi_bridge_uplink_ready() ? "up" : "down",
                  wifi_bridge_captive_active() ? " [portal]" : "",
                  (unsigned long)st.queries, (unsigned long)st.blocked, pct,
                  (unsigned long)st.forwarded, (unsigned long)st.captive,
                  (unsigned long)st.upstream_timeouts, (unsigned long)st.dropped,
-                 (unsigned long)esp_get_free_heap_size());
+                 (unsigned long)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
     }
 }
 

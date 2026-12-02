@@ -33,8 +33,8 @@ $(BUILD)/lvgl/%.o: $(LVGL)/%.c $(BUILD)/lv_conf.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/render: render.c $(UI)/src/ui.c $(UI)/include/ui.h $(OBJS)
-	$(CC) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -o $@ render.c $(UI)/src/ui.c $(OBJS) -lm
+$(BUILD)/render: render.c $(UI)/src/ui.c $(UI)/src/ui_wifi.c $(UI)/src/ui_internal.h $(UI)/include/ui.h $(OBJS)
+	$(CC) $(CFLAGS) -Wall -Wextra -Wno-unused-parameter -o $@ render.c $(UI)/src/ui.c $(UI)/src/ui_wifi.c $(OBJS) -lm
 
 # Removes only this directory's generated build/ and out/ folders.
 clean:
