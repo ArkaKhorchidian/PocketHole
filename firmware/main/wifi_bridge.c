@@ -488,3 +488,8 @@ uint32_t wifi_bridge_ap_ip(void)
 {
     return s_ap_ip;
 }
+
+esp_netif_t *wifi_bridge_ap_netif(void)
+{
+    return s_ap;
+}

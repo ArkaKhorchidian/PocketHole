@@ -8,6 +8,8 @@
 
 #include "blfile.h"
 #include "bloom.h"
+#include "bypass.h"
+#include "bypass_domains.h"
 #include "default_blocklist.h"
 #include "dns_msg.h"
 #include "hashset.h"
@@ -344,6 +346,192 @@ static void test_built_image(const char *path)
     CHECK(info.count == 6);
 }
 
+// ---- bypass protection ----------------------------------------------------
+
+static uint32_t ip4(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
+{
+    uint8_t x[4] = {a, b, c, d};
+    uint32_t v;
+    memcpy(&v, x, 4);
+    return v;  // network byte order, like in a packet
+}
+
+// IPv4 + TCP/UDP header (+ payload) with valid checksums. Returns length.
+static size_t make_pkt(uint8_t *p, uint8_t proto, uint32_t src, uint16_t sport,
+                       uint32_t dst, uint16_t dport, const char *payload)
+{
+    size_t plen = payload ? strlen(payload) : 0;
+    size_t l4 = proto == 17 ? 8 : 20;
+    size_t total = 20 + l4 + plen;
+    memset(p, 0, total);
+    p[0] = 0x45;
+    p[2] = (uint8_t)(total >> 8);
+    p[3] = (uint8_t)total;
+    p[8] = 64;
+    p[9] = proto;
+    memcpy(p + 12, &src, 4);
+    memcpy(p + 16, &dst, 4);
+    uint16_t c = bp_inet_checksum(p, 20);
+    p[10] = (uint8_t)(c >> 8);
+    p[11] = (uint8_t)c;
+    uint8_t *u = p + 20;
+    u[0] = (uint8_t)(sport >> 8); u[1] = (uint8_t)sport;
+    u[2] = (uint8_t)(dport >> 8); u[3] = (uint8_t)dport;
+    if (proto == 17) {
+        u[4] = (uint8_t)((8 + plen) >> 8);
+        u[5] = (uint8_t)(8 + plen);
+        memcpy(u + 8, payload, plen);
+        // UDP checksum over pseudo-header + UDP
+        uint8_t ph[12 + 8 + 128];
+        memcpy(ph, p + 12, 8);
+        ph[8] = 0; ph[9] = 17; ph[10] = u[4]; ph[11] = u[5];
+        memcpy(ph + 12, u, 8 + plen);
+        c = bp_inet_checksum(ph, 12 + 8 + plen);
+        if (c == 0) c = 0xFFFF;
+        u[6] = (uint8_t)(c >> 8);
+        u[7] = (uint8_t)c;
+    } else {
+        u[12] = 0x50;  // data offset
+        u[13] = 0x02;  // SYN
+    }
+    return total;
+}
+
+static int ip_ok(const uint8_t *p)
+{
+    return bp_inet_checksum(p, 20) == 0;
+}
+
+static int udp_ok(const uint8_t *p, size_t total)
+{
+    uint8_t ph[12 + 8 + 128];
+    size_t ul = total - 20;
+    memcpy(ph, p + 12, 8);
+    ph[8] = 0; ph[9] = 17; ph[10] = (uint8_t)(ul >> 8); ph[11] = (uint8_t)ul;
+    memcpy(ph + 12, p + 20, ul);
+    return bp_inet_checksum(ph, 12 + ul) == 0;
+}
+
+static void test_bypass(void)
+{
+    const uint32_t ap = ip4(192, 168, 44, 1), tv = ip4(192, 168, 44, 23);
+    const uint32_t gdns = ip4(8, 8, 8, 8), web = ip4(93, 184, 216, 34);
+    bp_config_t cfg = {.ap_ip = ap, .redirect_dns = true, .block_dns_tcp = true,
+                       .block_dot = true, .block_doh_ips = true,
+                       .doh = bp_default_doh, .doh_count = bp_default_doh_count};
+    bp_conntrack_t ct;
+    memset(&ct, 0, sizeof(ct));
+    uint8_t p[256];
+    size_t n;
+
+    CHECK(bp_cidr_match(bp_default_doh, bp_default_doh_count, gdns));
+    CHECK(bp_cidr_match(bp_default_doh, bp_default_doh_count, ip4(94, 140, 14, 59)));  // /24
+    CHECK(!bp_cidr_match(bp_default_doh, bp_default_doh_count, web));
+
+    // TV asks 8.8.8.8 directly: redirected to PocketHole, checksums still valid.
+    n = make_pkt(p, 17, tv, 40000, gdns, 53, "query-bytes");
+    CHECK(bp_ingress(&cfg, &ct, p, n, 1000) == BP_REDIRECTED);
+    CHECK(memcmp(p + 16, &ap, 4) == 0);
+    CHECK(ip_ok(p) && udp_ok(p, n));
+
+    // PocketHole's reply goes back with 8.8.8.8 as the source.
+    n = make_pkt(p, 17, ap, 53, tv, 40000, "answer-bytes!");
+    CHECK(bp_egress(&cfg, &ct, p, n, 1100));
+    CHECK(memcmp(p + 12, &gdns, 4) == 0);
+    CHECK(ip_ok(p) && udp_ok(p, n));
+    // ...exactly once: a second reply to the same socket is left alone.
+    n = make_pkt(p, 17, ap, 53, tv, 40000, "dup");
+    CHECK(!bp_egress(&cfg, &ct, p, n, 1200));
+
+    // Replies to clients that asked PocketHole directly are untouched.
+    n = make_pkt(p, 17, tv, 40001, ap, 53, "q");
+    CHECK(bp_ingress(&cfg, &ct, p, n, 1300) == BP_PASS);
+    n = make_pkt(p, 17, ap, 53, tv, 40001, "a");
+    CHECK(!bp_egress(&cfg, &ct, p, n, 1300));
+
+    // Stale entries don't rewrite.
+    n = make_pkt(p, 17, tv, 40002, gdns, 53, "q");
+    CHECK(bp_ingress(&cfg, &ct, p, n, 5000) == BP_REDIRECTED);
+    n = make_pkt(p, 17, ap, 53, tv, 40002, "a");
+    CHECK(!bp_egress(&cfg, &ct, p, n, 5000 + BP_CONNTRACK_TTL_MS + 1));
+
+    // A UDP checksum of 0 ("none") stays 0.
+    n = make_pkt(p, 17, tv, 40003, gdns, 53, "q");
+    p[26] = p[27] = 0;
+    CHECK(bp_ingress(&cfg, &ct, p, n, 6000) == BP_REDIRECTED);
+    CHECK(p[26] == 0 && p[27] == 0 && ip_ok(p));
+
+    // More clients than table slots: newest still works (oldest evicted).
+    for (int i = 0; i < BP_CONNTRACK_SIZE + 5; i++) {
+        n = make_pkt(p, 17, tv, (uint16_t)(50000 + i), gdns, 53, "q");
+        bp_ingress(&cfg, &ct, p, n, (uint32_t)(7000 + i));
+    }
+    n = make_pkt(p, 17, ap, 53, tv, (uint16_t)(50000 + BP_CONNTRACK_SIZE + 4), "a");
+    CHECK(bp_egress(&cfg, &ct, p, n, 7100));
+    n = make_pkt(p, 17, ap, 53, tv, 50000, "a");
+    CHECK(!bp_egress(&cfg, &ct, p, n, 7100));
+
+    // Rejections.
+    n = make_pkt(p, 6, tv, 40010, gdns, 53, NULL);
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_REJECT_DNS_TCP);
+    n = make_pkt(p, 6, tv, 40011, web, 853, NULL);
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_REJECT_DOT);
+    n = make_pkt(p, 17, tv, 40012, web, 853, "quic");
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_REJECT_DOT);
+    n = make_pkt(p, 6, tv, 40013, ip4(1, 1, 1, 1), 443, NULL);
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_REJECT_DOH);
+    n = make_pkt(p, 17, tv, 40014, ip4(1, 1, 1, 1), 443, "h3");
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_REJECT_DOH);
+
+    // Normal traffic and traffic to PocketHole itself pass.
+    n = make_pkt(p, 6, tv, 40020, web, 443, NULL);
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_PASS);
+    n = make_pkt(p, 6, tv, 40021, ap, 853, NULL);  // Android probing us for DoT
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_PASS);
+    n = make_pkt(p, 6, tv, 40022, web, 80, NULL);
+    CHECK(bp_ingress(&cfg, &ct, p, n, 8000) == BP_PASS);
+
+    // Non-first fragments and truncated headers are never touched.
+    n = make_pkt(p, 17, tv, 40030, gdns, 53, "q");
+    p[7] = 0x10;  // fragment offset != 0
+    CHECK(bp_ingress(&cfg, &ct, p, n, 9000) == BP_PASS);
+    n = make_pkt(p, 17, tv, 40031, gdns, 53, "q");
+    CHECK(bp_ingress(&cfg, &ct, p, 24, 9000) == BP_PASS);
+
+    // Each rule can be switched off.
+    bp_config_t off = cfg;
+    off.redirect_dns = off.block_dns_tcp = off.block_dot = off.block_doh_ips = false;
+    n = make_pkt(p, 17, tv, 40040, gdns, 53, "q");
+    CHECK(bp_ingress(&off, &ct, p, n, 9000) == BP_PASS);
+    n = make_pkt(p, 6, tv, 40041, web, 853, NULL);
+    CHECK(bp_ingress(&off, &ct, p, n, 9000) == BP_PASS);
+    n = make_pkt(p, 6, tv, 40042, gdns, 443, NULL);
+    CHECK(bp_ingress(&off, &ct, p, n, 9000) == BP_PASS);
+}
+
+static void test_bypass_dns(void)
+{
+    uint8_t buf[512], out[512];
+    dns_query_t q;
+    size_t n = make_query(buf, 9, "use-application-dns.net", DNS_TYPE_A, 0);
+    CHECK(dns_parse_query(buf, n, &q) == DNS_PARSE_OK);
+    size_t r = dns_build_nxdomain_response(buf, &q, out, sizeof(out));
+    CHECK(r == q.question_end && (out[3] & 0x0F) == 3 && out[7] == 0);
+
+    hashset_t canary, doh;
+    CHECK(hashset_init_from_strings(&canary, bypass_canary_domains, bypass_canary_domains_len));
+    CHECK(hashset_init_from_strings(&doh, bypass_doh_domains, bypass_doh_domains_len));
+    CHECK(hashset_matches(&canary, "use-application-dns.net"));
+    CHECK(hashset_matches(&canary, "mask-h2.icloud.com"));
+    CHECK(!hashset_matches(&canary, "icloud.com"));
+    CHECK(hashset_matches(&doh, "mozilla.cloudflare-dns.com"));
+    CHECK(hashset_matches(&doh, "dns.google"));
+    CHECK(!hashset_matches(&doh, "google.com"));
+    CHECK(!hashset_matches(&doh, "cloudflare.com"));
+    hashset_free(&canary);
+    hashset_free(&doh);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -355,6 +543,8 @@ int main(int argc, char **argv)
     test_json_escape();
     test_blfile();
     test_bloom();
+    test_bypass();
+    test_bypass_dns();
     if (argc > 1) {
         test_built_image(argv[1]);
     }

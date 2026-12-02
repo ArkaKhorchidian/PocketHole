@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "blocklist_store.h"
+#include "bypass_guard.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_http_server.h"
@@ -19,6 +20,7 @@ static const char *TAG = "portal";
 
 #define SCAN_MAX      20
 #define FORM_MAX      256
+#define STATUS_JSON_MAX 1536  // worst case: 2 fully-escaped SSIDs + error + stats
 #define SSID_JSON_MAX (CREDS_SSID_MAX * 6 + 1)  // worst case: every byte \uXXXX
 
 extern const char portal_html_start[] asm("_binary_portal_html_start");
@@ -75,6 +77,8 @@ static esp_err_t handle_status(httpd_req_t *req)
     dns_proxy_stats_t ds;
     blocklist_info_t bl;
     blocklist_get_info(&bl);
+    bypass_stats_t bs;
+    bypass_guard_get_stats(&bs);
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -83,16 +87,18 @@ static esp_err_t handle_status(httpd_req_t *req)
     json_escape(st.attempt_ssid, strlen(st.attempt_ssid), try_ssid, sizeof(try_ssid));
     json_escape(st.error, strlen(st.error), err, sizeof(err));
 
-    char *body = malloc(1024);
+    char *body = malloc(STATUS_JSON_MAX);
     if (!body) {
         return httpd_resp_send_500(req);
     }
-    snprintf(body, 1024,
+    snprintf(body, STATUS_JSON_MAX,
              "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"" IPSTR "\","
              "\"rssi\":%d,\"captive\":%s,\"attempt\":\"%s\",\"attempt_ssid\":\"%s\","
              "\"error\":\"%s\",\"queries\":%lu,\"blocked\":%lu,\"uptime\":%lld,"
              "\"list\":{\"count\":%lu,\"flash\":%s,\"built\":%lu,\"serial\":%lu,"
-             "\"bloom_kb\":%lu}}",
+             "\"bloom_kb\":%lu},"
+             "\"bypass\":{\"redirected\":%lu,\"dot\":%lu,\"doh_ip\":%lu,"
+             "\"doh_name\":%lu,\"canary\":%lu}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -100,7 +106,10 @@ static esp_err_t handle_status(httpd_req_t *req)
              (long long)(esp_timer_get_time() / 1000000),
              (unsigned long)bl.count, bl.from_flash ? "true" : "false",
              (unsigned long)bl.built_at, (unsigned long)bl.serial,
-             (unsigned long)(bl.bloom_bytes / 1024));
+             (unsigned long)(bl.bloom_bytes / 1024),
+             (unsigned long)bs.dns_redirected, (unsigned long)(bs.dot_rejected + bs.dns_tcp_rejected),
+             (unsigned long)bs.doh_rejected, (unsigned long)ds.doh_names,
+             (unsigned long)ds.canary);
     esp_err_t r = send_json(req, body);
     free(body);
     return r;

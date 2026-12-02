@@ -29,7 +29,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | Zero-config captive setup portal | ✅ milestone 2 |
 | 100k+ domain blocklist in flash + Bloom filter | ✅ milestone 3: ~278k domains, 512 KB Bloom filter in PSRAM |
 | On-device TinyML classifier | ⏳ partition reserved (`model`, 1 MB) |
-| Bypass protection (DNS hijack, DoH/DoT blocking) | ⏳ |
+| Bypass protection (DNS hijack, DoH/DoT blocking) | ✅ milestone 5 |
 | Cloud sync & OTA | ⏳ dual OTA slots in partition table |
 | Dashboard & controls | 🟡 AMOLED status screen + web portal show live stats; per-device stats, allow-list, pause to come |
 
@@ -44,6 +44,8 @@ firmware/                     ESP-IDF v5.5 project
     creds_store.c             upstream SSID/password in NVS
     blocklist_store.c         mmap + verify the flash list (seed-list fallback), size the Bloom filter
     display.c                 Waveshare BSP bring-up, 1 Hz UI refresh, idle dimming
+    bypass_guard.c            lwIP glue for bypass protection (input hook + AP output wrapper)
+    lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
     portal.c / portal.html    HTTP setup page + JSON API, 302 for captive-network checks
     Kconfig.projbuild         PocketHole settings (SSIDs, AP IP, upstream DNS)
@@ -52,6 +54,8 @@ firmware/                     ESP-IDF v5.5 project
     hashset.c                 sorted 64-bit FNV-1a hashes, binary search, parent-domain match
     blfile.c                  blocklist image format: header, CRC-32, sort-order check
     bloom.c                   Bloom filter (double hashing over the same 64-bit hash)
+    bypass.c                  packet rules: DNS redirect + reply rewrite, DoT/DoH reject, checksums
+    bypass_domains.c          DoH resolver hostnames + opt-out canary domains
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
@@ -119,7 +123,7 @@ make -C tests/host
 ```
 
 Builds `pocketcore` with ASan/UBSan and checks hashing, suffix matching, DNS parsing, sinkhole and captive
-responses, form decoding, JSON escaping, the image format, Bloom filter false-positive rate, and
+responses, form decoding, JSON escaping, bypass packet rewriting (checksums stay valid), the image format, Bloom filter false-positive rate, and
 an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats).
 
 ## Status screen
@@ -178,6 +182,34 @@ checks the name and every parent (`a.b.ads.com` → `b.ads.com` → `ads.com` �
 With 64-bit hashes, the chance a lookup wrongly matches is about 280k × 4 / 2⁶⁴ ≈ 6×10⁻¹⁴ per
 query, which is negligible.
 
+## How bypass protection works
+
+Some devices try to skip the DHCP-provided DNS server. PocketHole catches the common ways, for
+traffic from its own Wi-Fi clients only:
+
+| Bypass | What PocketHole does |
+|---|---|
+| Hard-coded DNS (smart TVs, Chromecast → `8.8.8.8:53`) | Rewrites the destination to itself, filters the query, then rewrites the reply's source back to `8.8.8.8` so the device accepts it |
+| DNS over TCP 53 to another resolver | Refused (ICMP port unreachable); clients retry over UDP, which is redirected |
+| DNS-over-TLS / -QUIC (port 853) | Refused |
+| DNS-over-HTTPS to a resolver IP (`1.1.1.1:443`, Quad9, AdGuard, NextDNS, ...) | Refused (TCP and UDP/QUIC) |
+| DNS-over-HTTPS by hostname (`dns.google`, `cloudflare-dns.com`, ...) | Sinkholed like any blocked domain |
+| Firefox automatic DoH | `use-application-dns.net` answers NXDOMAIN, Firefox's documented "this network filters" signal |
+| iCloud Private Relay | `mask.icloud.com` / `mask-h2.icloud.com` answer NXDOMAIN, Apple's documented opt-out |
+
+Refusals use ICMP port-unreachable, so clients fail over to plain DNS immediately instead of
+waiting for a timeout (capped at 10 ICMP messages per 100 ms). The rules run in an lwIP IPv4
+input hook, before routing and NAPT. The reply rewrite wraps the AP interface's output function,
+using a 32-entry table of redirected queries (10 s timeout). Each rule can be switched off under
+`idf.py menuconfig` → PocketHole → Bypass protection. The portal shows how many attempts were
+caught.
+
+**Limits:**
+- Android "Private DNS" set to a *specific* provider stops resolving on PocketHole; "Automatic"
+  falls back fine.
+- DoH to a resolver not on the built-in list, VPNs, and anything tunnelled can't be seen.
+- PocketHole doesn't route IPv6 to clients, so there's no IPv6 path to bypass through.
+
 ## How the setup portal works
 
 - **Captive mode** is on when no network is configured, or the uplink has been down for more than
@@ -193,12 +225,10 @@ query, which is negligible.
 
 ## Next milestones
 
-1. **Bypass protection**: NAPT hook or netif filter that rewrites client UDP/53 to other
-   resolvers, plus blocking of known DoH/DoT endpoints.
-2. **TinyML** classifier on lexical / n-gram domain features (TFLite Micro).
-3. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
+1. **TinyML** classifier on lexical / n-gram domain features (TFLite Micro).
+2. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
    status screen).
-4. **Cloud sync & OTA**: serve the blocklist image (its `serial` field is already there) and
+3. **Cloud sync & OTA**: serve the blocklist image (its `serial` field is already there) and
    firmware over HTTPS; the device downloads into the inactive slot/partition and verifies the CRC.
-5. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
+4. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
    WPA2-Enterprise (PEAP/MSCHAPv2) credentials in the portal.

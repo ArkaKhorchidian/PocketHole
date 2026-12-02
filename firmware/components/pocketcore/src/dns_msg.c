@@ -145,6 +145,12 @@ size_t dns_build_captive_response(const uint8_t *query, const dns_query_t *q,
     return build_answer(query, q, DNS_TYPE_A, ipv4, 4, 0, out, out_sz);
 }
 
+size_t dns_build_nxdomain_response(const uint8_t *query, const dns_query_t *q,
+                                   uint8_t *out, size_t out_sz)
+{
+    return write_response_head(query, q, 3, out, out_sz);
+}
+
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz)
 {

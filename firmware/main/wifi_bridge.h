@@ -50,3 +50,5 @@ bool wifi_bridge_uplink_ready(void);
 
 // AP address in network byte order.
 uint32_t wifi_bridge_ap_ip(void);
+
+esp_netif_t *wifi_bridge_ap_netif(void);

@@ -51,6 +51,11 @@ size_t dns_build_sinkhole_response(const uint8_t *query, const dns_query_t *q,
 size_t dns_build_captive_response(const uint8_t *query, const dns_query_t *q,
                                   const uint8_t ipv4[4], uint8_t *out, size_t out_sz);
 
+// NXDOMAIN ("no such name"). Used for opt-out canary domains, where an
+// answer of 0.0.0.0 would read as "exists" and keep the feature on.
+size_t dns_build_nxdomain_response(const uint8_t *query, const dns_query_t *q,
+                                   uint8_t *out, size_t out_sz);
+
 // Build a SERVFAIL response (used when upstream is unreachable).
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz);

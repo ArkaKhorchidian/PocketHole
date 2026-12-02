@@ -139,13 +139,22 @@ static uint16_t new_upstream_id(void)
     }
 }
 
-static bool is_blocked(const char *name)
+typedef enum { VERDICT_FORWARD, VERDICT_BLOCK, VERDICT_BLOCK_DOH, VERDICT_NXDOMAIN } verdict_t;
+
+static verdict_t classify(const char *name)
 {
-    if (hashset_matches(s_cfg.allowlist, name)) {
-        return false;
+    // Opt-out canaries first: they must say "no such name" even if a user
+    // allow-lists the parent domain.
+    if (s_cfg.canary && hashset_matches(s_cfg.canary, name)) {
+        return VERDICT_NXDOMAIN;
     }
-    return hashset_matches(s_cfg.blocklist, name);
-    // Next milestone: Bloom filter in front, TinyML score for misses.
+    if (hashset_matches(s_cfg.allowlist, name)) {
+        return VERDICT_FORWARD;
+    }
+    if (s_cfg.doh_names && hashset_matches(s_cfg.doh_names, name)) {
+        return VERDICT_BLOCK_DOH;
+    }
+    return hashset_matches(s_cfg.blocklist, name) ? VERDICT_BLOCK : VERDICT_FORWARD;
 }
 
 static void handle_client_query(int srv, int up, uint8_t *buf, int len,
@@ -173,13 +182,26 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         return;
     }
 
-    if (is_blocked(q.qname)) {
+    verdict_t v = classify(q.qname);
+    if (v == VERDICT_NXDOMAIN) {
+        size_t n = dns_build_nxdomain_response(buf, &q, resp, sizeof(resp));
+        if (n) {
+            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+        }
+        s_stats.canary++;
+        ESP_LOGI(TAG, "NXDOMAIN %s (opt-out signal)", q.qname);
+        return;
+    }
+    if (v == VERDICT_BLOCK || v == VERDICT_BLOCK_DOH) {
         size_t n = dns_build_sinkhole_response(buf, &q, CONFIG_POCKETHOLE_BLOCK_TTL,
                                                resp, sizeof(resp));
         if (n) {
             sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
         }
         s_stats.blocked++;
+        if (v == VERDICT_BLOCK_DOH) {
+            s_stats.doh_names++;
+        }
         remember_blocked(q.qname);
         ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
                  IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));

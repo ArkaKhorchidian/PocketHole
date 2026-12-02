@@ -12,11 +12,15 @@ typedef struct {
     uint32_t captive;      // answered with the portal address
     uint32_t upstream_timeouts;
     uint32_t dropped;      // malformed or table full
+    uint32_t canary;       // opt-out signals answered NXDOMAIN
+    uint32_t doh_names;    // DoH resolver hostnames sinkholed (also in `blocked`)
 } dns_proxy_stats_t;
 
 typedef struct {
     const hashset_t *blocklist;  // must stay valid
     const hashset_t *allowlist;  // must stay valid
+    const hashset_t *canary;     // NXDOMAIN answers; may be NULL
+    const hashset_t *doh_names;  // DoH hostnames to sinkhole; may be NULL
     // While this returns true every A query is answered with portal_ip.
     bool (*captive_active)(void);
     uint32_t portal_ip;          // network byte order

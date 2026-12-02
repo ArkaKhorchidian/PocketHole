@@ -5,10 +5,13 @@
 // Milestone 2: captive setup portal; upstream credentials live in NVS.
 // Milestone 3: 100k+ domain blocklist mmapped from flash, Bloom filter in RAM.
 // Milestone 4: AMOLED status screen (LVGL) on the Waveshare ESP32-S3 board.
+// Milestone 5: bypass protection (DNS redirect, DoT/DoH blocking, opt-out canaries).
 
 #include <string.h>
 
 #include "blocklist_store.h"
+#include "bypass_domains.h"
+#include "bypass_guard.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -27,6 +30,8 @@ static const char *TAG = "pockethole";
 
 static hashset_t s_blocklist;
 static hashset_t s_allowlist;
+static hashset_t s_canary;
+static hashset_t s_doh_names;
 
 static void init_nvs(void)
 {
@@ -81,13 +86,22 @@ void app_main(void)
     ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
     blocklist_attach_bloom(&s_blocklist);  // after Wi-Fi has taken its memory
 
+#if CONFIG_POCKETHOLE_BYPASS_BLOCK_DOH
+    ESP_ERROR_CHECK(hashset_init_from_strings(&s_canary, bypass_canary_domains,
+                                              bypass_canary_domains_len) ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(hashset_init_from_strings(&s_doh_names, bypass_doh_domains,
+                                              bypass_doh_domains_len) ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
     const dns_proxy_config_t dns_cfg = {
         .blocklist = &s_blocklist,
         .allowlist = &s_allowlist,
+        .canary = s_canary.count ? &s_canary : NULL,
+        .doh_names = s_doh_names.count ? &s_doh_names : NULL,
         .captive_active = wifi_bridge_captive_active,
         .portal_ip = wifi_bridge_ap_ip(),
     };
     ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
+    ESP_ERROR_CHECK(bypass_guard_start(wifi_bridge_ap_netif(), wifi_bridge_ap_ip()));
     ESP_ERROR_CHECK(portal_start());
     display_start();  // optional: blocking keeps working if the panel fails
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);

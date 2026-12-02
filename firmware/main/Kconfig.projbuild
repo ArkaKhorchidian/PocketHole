@@ -60,6 +60,38 @@ menu "PocketHole"
             Protects the AMOLED from burn-in. Tap to wake. The screen stays
             bright while the device is waiting to be set up.
 
+    menu "Bypass protection"
+
+        config POCKETHOLE_BYPASS_REDIRECT_DNS
+            bool "Redirect hard-coded DNS to PocketHole"
+            default y
+            help
+                Clients that query another resolver directly over UDP 53
+                (smart TVs often use 8.8.8.8) are answered by PocketHole's
+                filter instead; the reply still appears to come from the
+                resolver they asked. DNS over TCP 53 to other resolvers is
+                refused so clients retry over UDP.
+
+        config POCKETHOLE_BYPASS_BLOCK_DOT
+            bool "Block DNS-over-TLS / DNS-over-QUIC (port 853)"
+            default y
+            help
+                Android's Private DNS set to a specific provider stops
+                working on PocketHole with this on; "Automatic" falls back
+                to plain DNS.
+
+        config POCKETHOLE_BYPASS_BLOCK_DOH
+            bool "Block DNS-over-HTTPS to known resolvers"
+            default y
+            help
+                Refuses HTTPS to well-known DoH resolver addresses and
+                sinkholes their hostnames, so browsers fall back to plain
+                DNS. Also answers NXDOMAIN for use-application-dns.net
+                (Firefox) and mask.icloud.com (iCloud Private Relay), the
+                documented network opt-out signals.
+
+    endmenu
+
     config POCKETHOLE_BLOCK_TTL
         int "TTL (seconds) for sinkholed answers"
         default 60

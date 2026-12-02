@@ -63,6 +63,7 @@ input:focus{outline:2px solid var(--accent);outline-offset:-1px}
       <div><b id="pct">0%</b><small>of lookups</small></div>
     </div>
     <div id="listinfo" class="meta"></div>
+    <div id="bypassinfo" class="meta"></div>
   </section>
 
   <section class="card">
@@ -121,6 +122,15 @@ function renderStatus(s) {
   if (s.list) {
     $('listinfo').textContent = s.list.count.toLocaleString() + ' ad & tracker domains on the list' +
       (s.list.flash ? ' · updated ' + new Date(s.list.built * 1000).toLocaleDateString() : ' (built-in starter list)');
+  }
+  if (s.bypass) {
+    const b = s.bypass, caught = b.redirected + b.dot + b.doh_ip + b.doh_name;
+    $('bypassinfo').textContent = caught
+      ? 'Bypass attempts caught: ' + [
+          b.redirected && b.redirected.toLocaleString() + ' hard-coded DNS',
+          (b.dot + b.doh_ip + b.doh_name) && (b.dot + b.doh_ip + b.doh_name).toLocaleString() + ' encrypted DNS',
+        ].filter(Boolean).join(', ')
+      : 'Bypass protection on';
   }
   $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
   $('forget').classList.toggle('hidden', !s.configured);
