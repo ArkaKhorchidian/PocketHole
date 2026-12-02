@@ -41,6 +41,12 @@ static void fake_pause(uint32_t minutes)
     s_pause_calls = (int)minutes;
 }
 
+static int s_reset_calls;
+static void fake_reset_pin(void)
+{
+    s_reset_calls++;
+}
+
 static void tap(int x, int y)
 {
     s_touch_pt.x = x;
@@ -94,7 +100,7 @@ int main(void)
     lv_indev_t *touch = lv_indev_create();
     lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(touch, touch_read);
-    static const ui_actions_t actions = {.pause = fake_pause};
+    static const ui_actions_t actions = {.pause = fake_pause, .reset_pin = fake_reset_pin};
     ui_set_actions(&actions);
 
     ui_model_t m = {0};
@@ -143,6 +149,26 @@ int main(void)
     }
     m.paused_s = 14 * 60 + 52;
     shot(disp, &m, UI_PAGE_CONTROLS, "6c_controls_paused");
+    m.pin_set = true;
+    m.paused_s = 0;
+    shot(disp, &m, UI_PAGE_CONTROLS, "6f_controls_pin");
+    tap(184, 374);  // "Reset dashboard PIN": first tap only arms it
+    printf("one tap on Reset PIN -> reset_pin called %d time(s)\n", s_reset_calls);
+    if (s_reset_calls != 0) {
+        fprintf(stderr, "FAIL: a single tap reset the PIN\n");
+        return 1;
+    }
+    ui_update(&m);  // keep the armed label; render it
+    lv_refr_now(disp);
+    write_ppm("out/6g_controls_pin_armed.ppm");
+    tap(184, 374);  // second tap within 5 s resets
+    printf("second tap -> reset_pin called %d time(s)\n", s_reset_calls);
+    if (s_reset_calls != 1) {
+        fprintf(stderr, "FAIL: two taps didn't reset the PIN\n");
+        return 1;
+    }
+    m.pin_set = false;
+    m.paused_s = 14 * 60 + 52;
     shot(disp, &m, UI_PAGE_HOME, "6d_home_paused");
     m.paused_s = 0;
     m.signin_needed = true;

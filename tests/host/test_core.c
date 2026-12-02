@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "auth_core.h"
+#define PBKDF2_1234_HEX "c41892d2ceec337a4279f5fad0221e9c160182318f46d81616410f17ac895a36"  // hashlib.pbkdf2_hmac, see test_auth_core
 #include "blfile.h"
 #include "bloom.h"
 #include "bypass.h"
@@ -927,6 +929,56 @@ static void test_dotframe(void)
     CHECK(dns_build_truncated_response(resp, 8, out, sizeof(out)) == 0);
 }
 
+static void test_auth_core(void)
+{
+    CHECK(auth_pin_valid("1234") && auth_pin_valid("12345678"));
+    CHECK(!auth_pin_valid("123") && !auth_pin_valid("123456789") && !auth_pin_valid("12a4"));
+    CHECK(!auth_pin_valid("") && !auth_pin_valid(NULL) && !auth_pin_valid("12 34"));
+
+    // PBKDF2-HMAC-SHA256 against Python's hashlib.pbkdf2_hmac("sha256",
+    // b"1234", bytes(range(16)), 2000).hex()
+    uint8_t salt[AUTH_SALT_LEN], h1[AUTH_HASH_LEN], h2[AUTH_HASH_LEN];
+    for (int i = 0; i < AUTH_SALT_LEN; i++) salt[i] = (uint8_t)i;
+    CHECK(auth_hash_pin("1234", salt, 2000, h1));
+    char hex[65];
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", h1[i]);
+    CHECK(strcmp(hex, PBKDF2_1234_HEX) == 0);
+    CHECK(auth_hash_pin("1235", salt, 2000, h2) && !auth_ct_equal(h1, h2, 32));
+    CHECK(auth_ct_equal(h1, h1, 32));
+
+    char v[40];
+    CHECK(auth_cookie_get("a=1; ph_session=deadbeef; b=2", "ph_session", v, sizeof(v)) &&
+          strcmp(v, "deadbeef") == 0);
+    CHECK(auth_cookie_get("ph_session=x", "ph_session", v, sizeof(v)) && strcmp(v, "x") == 0);
+    CHECK(!auth_cookie_get("xph_session=1; other=2", "ph_session", v, sizeof(v)));
+    CHECK(!auth_cookie_get(NULL, "ph_session", v, sizeof(v)));
+    char tiny[4];
+    CHECK(!auth_cookie_get("ph_session=toolongvalue", "ph_session", tiny, sizeof(tiny)));
+
+    // Rate limiting: 4 free mistakes, then growing lockouts, per client.
+    static auth_limiter_t l;
+    memset(&l, 0, sizeof(l));
+    const uint32_t me = 0x0a2ca8c0, other = 0x0b2ca8c0;
+    for (int i = 0; i < 4; i++) auth_limiter_fail(&l, me, 100);
+    CHECK(auth_limiter_wait(&l, me, 100) == 0);
+    auth_limiter_fail(&l, me, 100);
+    CHECK(auth_limiter_wait(&l, me, 100) == 30);
+    CHECK(auth_limiter_wait(&l, me, 129) == 1 && auth_limiter_wait(&l, me, 130) == 0);
+    CHECK(auth_limiter_wait(&l, other, 100) == 0);  // others unaffected
+    auth_limiter_fail(&l, me, 130);
+    CHECK(auth_limiter_wait(&l, me, 130) == 60);
+    auth_limiter_fail(&l, me, 200);
+    CHECK(auth_limiter_wait(&l, me, 200) == 300);
+    auth_limiter_fail(&l, me, 600);
+    CHECK(auth_limiter_wait(&l, me, 600) == 900);
+    auth_limiter_success(&l, me);
+    CHECK(auth_limiter_wait(&l, me, 600) == 0);
+    // Many clients guessing can't flush out a locked one.
+    for (int i = 0; i < 5; i++) auth_limiter_fail(&l, me, 1000);
+    for (uint32_t ip = 1; ip <= 40; ip++) auth_limiter_fail(&l, ip, 1001);
+    CHECK(auth_limiter_wait(&l, me, 1001) > 0);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -945,6 +997,7 @@ int main(int argc, char **argv)
     test_domain_normalize();
     test_manifest_parse();
     test_dotframe();
+    test_auth_core();
     if (argc > 1) {
         test_built_image(argv[1]);
     }

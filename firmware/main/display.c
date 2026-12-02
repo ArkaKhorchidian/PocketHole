@@ -5,11 +5,13 @@
 
 #include "blocklist_store.h"
 #include "classifier.h"
+#include "auth.h"
 #include "controls.h"
 #include "uplink_probe.h"
 #include "bsp/esp-bsp.h"
 #include "dns_proxy.h"
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "lvgl.h"
 #include "sdkconfig.h"
 #include "ui.h"
@@ -31,6 +33,11 @@ static void set_brightness(int percent)
         bsp_display_brightness_set(percent);
         s_brightness = percent;
     }
+}
+
+static void reset_pin(void)
+{
+    auth_clear_pin();
 }
 
 static void fill_model(ui_model_t *m)
@@ -81,6 +88,7 @@ static void fill_model(ui_model_t *m)
     m->ai_flagged = ds.ai_flagged;
     m->paused_s = controls_pause_remaining_s();
     m->signin_needed = st.connected && uplink_probe_state() == UPLINK_LOGIN_REQUIRED;
+    m->pin_set = auth_pin_set();
 }
 
 // Runs in the LVGL task with the display lock held.
@@ -107,7 +115,21 @@ esp_err_t display_start(void)
         return ESP_ERR_TIMEOUT;
     }
     ui_create(disp);
-    static const ui_actions_t actions = {.pause = controls_pause};
+    // The BSP's LVGL draw buffer ends up in PSRAM, which the SPI DMA can't
+    // read: every flush then needs an equally big bounce buffer from internal
+    // RAM, and once Wi-Fi, TLS and friends have taken theirs, that fails
+    // ("Failed to allocate priv TX buffer"). Use one small buffer in internal
+    // DMA memory instead, allocated once.
+    const size_t lines = 10;
+    const size_t bytes = BSP_LCD_H_RES * lines * sizeof(uint16_t);
+    void *dma_buf = heap_caps_aligned_alloc(4, bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (dma_buf) {
+        lv_display_set_buffers(disp, dma_buf, NULL, bytes, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        ESP_LOGI(TAG, "draw buffer: %u lines (%u B) in internal DMA RAM", (unsigned)lines, (unsigned)bytes);
+    } else {
+        ESP_LOGW(TAG, "no internal DMA RAM for the draw buffer; the screen may not update");
+    }
+    static const ui_actions_t actions = {.pause = controls_pause, .reset_pin = reset_pin};
     ui_set_actions(&actions);
     fill_model(&s_model);
     ui_update(&s_model);

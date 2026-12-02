@@ -33,6 +33,8 @@ static lv_obj_t *s_recent_sub;
 static lv_obj_t *s_recent_legend;
 // Controls
 static lv_obj_t *s_ctl_state, *s_ctl_detail, *s_ctl_pause15, *s_ctl_pause60, *s_ctl_resume;
+static lv_obj_t *s_ctl_hint, *s_ctl_reset, *s_ctl_reset_label;
+static uint32_t s_reset_armed_at;  // lv_tick at the first tap; 0 = not armed
 static ui_actions_t s_actions;
 // Join
 static lv_obj_t *s_join_title, *s_join_hint, *s_qr, *s_join_creds, *s_join_url;
@@ -208,6 +210,22 @@ static void on_pause_click(lv_event_t *e)
     }
 }
 
+// Two taps: the first arms it for 5 s, so a stray touch can't wipe the PIN.
+static void on_reset_click(lv_event_t *e)
+{
+    uint32_t now = lv_tick_get();
+    if (s_reset_armed_at && now - s_reset_armed_at < 5000) {
+        s_reset_armed_at = 0;
+        if (s_actions.reset_pin) {
+            s_actions.reset_pin();
+        }
+        lv_label_set_text(s_ctl_reset_label, "PIN removed");
+        return;
+    }
+    s_reset_armed_at = now ? now : 1;
+    lv_label_set_text(s_ctl_reset_label, "Tap again to reset the PIN");
+}
+
 static lv_obj_t *big_button(lv_obj_t *parent, const char *text, uint32_t bg, uint32_t fg,
                             uint32_t minutes)
 {
@@ -243,10 +261,25 @@ static void build_controls(lv_obj_t *t)
     lv_obj_align(s_ctl_resume, LV_ALIGN_TOP_MID, 0, 196);
     lv_obj_set_hidden(s_ctl_resume, true);
 
-    lv_obj_t *hint = label(t, &lv_font_montserrat_14, C_MUTED,
-                           "Devices and allow-list: open the\nPocketHole page on a connected phone");
-    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 356);
+    s_ctl_hint = label(t, &lv_font_montserrat_14, C_MUTED,
+                       "Devices and allow-list: open the\nPocketHole page on a connected phone");
+    lv_obj_set_style_text_align(s_ctl_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_ctl_hint, LV_ALIGN_TOP_MID, 0, 356);
+
+    // Shown instead of the hint while a dashboard PIN is set.
+    s_ctl_reset = lv_button_create(t);
+    lv_obj_remove_style_all(s_ctl_reset);
+    lv_obj_set_size(s_ctl_reset, W - 48, 44);
+    lv_obj_set_style_radius(s_ctl_reset, 12, 0);
+    lv_obj_set_style_border_width(s_ctl_reset, 1, 0);
+    lv_obj_set_style_border_color(s_ctl_reset, lv_color_hex(C_FAINT), 0);
+    lv_obj_set_style_bg_color(s_ctl_reset, lv_color_hex(C_TRACK), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(s_ctl_reset, LV_OPA_COVER, LV_STATE_PRESSED);
+    s_ctl_reset_label = label(s_ctl_reset, &lv_font_montserrat_16, C_MUTED, "Reset dashboard PIN");
+    lv_obj_center(s_ctl_reset_label);
+    lv_obj_add_event_cb(s_ctl_reset, on_reset_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_align(s_ctl_reset, LV_ALIGN_TOP_MID, 0, 352);
+    lv_obj_set_hidden(s_ctl_reset, true);
 }
 
 static void update_controls(const ui_model_t *m)
@@ -256,6 +289,14 @@ static void update_controls(const ui_model_t *m)
     lv_obj_set_hidden(s_ctl_pause15, paused);
     lv_obj_set_hidden(s_ctl_pause60, paused);
     lv_obj_set_hidden(s_ctl_resume, !paused);
+    lv_obj_set_hidden(s_ctl_reset, !m->pin_set);
+    lv_obj_set_hidden(s_ctl_hint, m->pin_set);
+    if (s_reset_armed_at && lv_tick_get() - s_reset_armed_at >= 5000) {
+        s_reset_armed_at = 0;  // the arming ran out
+    }
+    if (!s_reset_armed_at && m->pin_set) {
+        lv_label_set_text(s_ctl_reset_label, "Reset dashboard PIN");
+    }
     if (paused) {
         snprintf(buf, sizeof(buf), "%lu:%02lu", (unsigned long)(m->paused_s / 60),
                  (unsigned long)(m->paused_s % 60));

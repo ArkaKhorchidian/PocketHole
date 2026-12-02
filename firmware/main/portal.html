@@ -76,12 +76,25 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
     <h1><span></span>PocketHole</h1>
     <div class="pill"><div id="pdot" class="dot"></div><span id="pword">...</span></div>
   </header>
+  <section id="lock" class="hidden">
+    <div class="card" style="margin-top:40px;text-align:center">
+      <div style="font-size:32px">&#x1F512;</div>
+      <h2 style="margin:8px 0 4px">Enter the dashboard PIN</h2>
+      <div class="meta">Forgot it? Reset it on the PocketHole&rsquo;s screen: Controls page.</div>
+      <form id="lockform" autocomplete="off" style="margin-top:14px">
+        <input id="lockpin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"
+               autocomplete="current-password" placeholder="PIN" style="text-align:center;font-size:22px;letter-spacing:6px">
+        <button id="unlock" class="primary" type="submit">Unlock</button>
+        <div id="lockmsg" class="msg" role="status"></div>
+      </form>
+    </div>
+  </section>
 
   <nav id="tabs" class="hidden">
     <a href="#overview" data-tab="overview">Overview</a>
     <a href="#devices" data-tab="devices">Devices</a>
     <a href="#allow" data-tab="allow">Allow-list</a>
-    <a href="#wifi" data-tab="wifi">Wi-Fi</a>
+    <a href="#wifi" data-tab="wifi">Settings</a>
   </nav>
 
   <!-- Overview -------------------------------------------------------->
@@ -194,6 +207,23 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
         <div id="msg" class="msg" role="status"></div>
       </form>
     </div>
+    <div id="pincard" class="card">
+      <div class="row"><h2>Dashboard PIN</h2><span id="pinstate" class="count"></span></div>
+      <div id="pinhelp" class="meta"></div>
+      <form id="pinform" autocomplete="off">
+        <label for="newpin" id="newpinlabel">New PIN (4 to 8 digits)</label>
+        <input id="newpin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+        <label for="newpin2">Again</label>
+        <input id="newpin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password">
+        <button id="setpin" class="primary" type="submit">Set PIN</button>
+        <div id="pinmsg" class="msg" role="status"></div>
+      </form>
+      <div id="pinactions" class="btns hidden">
+        <button id="signout" class="ghost">Sign out</button>
+        <button id="signoutall" class="ghost">Sign out everywhere</button>
+      </div>
+      <button id="removepin" class="danger hidden">Remove PIN</button>
+    </div>
     <button id="forget" class="danger hidden">Forget saved network</button>
   </section>
 </main>
@@ -206,11 +236,17 @@ let chosen = null, watching = null, configured = null, tab = null, lastStatus = 
 
 // ---- small helpers ----------------------------------------------------
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
-async function getJSON(url) { const r = await fetch(url, {cache: 'no-store'}); return r.json(); }
-async function post(url, data) {
-  const r = await fetch(url, {method: 'POST', body: new URLSearchParams(data)});
+// Every API call: POSTs carry X-PocketHole (the device refuses POSTs without
+// it, so other sites can't make your browser change settings); a 401 means a
+// PIN is set and this browser isn't signed in.
+let locked = false, pinSet = false;
+async function api(url, opts) {
+  const r = await fetch(url, Object.assign({cache: 'no-store'}, opts || {}));
+  if (r.status === 401) { showLock(); throw new Error('locked'); }
   return r.json();
 }
+const getJSON = url => api(url);
+const post = (url, data) => api(url, {method: 'POST', headers: {'X-PocketHole': '1'}, body: new URLSearchParams(data || {})});
 let toastTimer = null, toastUndo = null;
 function toast(text, undo) {
   $('toasttext').textContent = text;
@@ -361,6 +397,7 @@ function renderStatus(s) {
 }
 
 async function poll() {
+  if (locked) return;  // unlock() restarts it
   try { renderStatus(await getJSON('/api/status')); }
   catch (e) { if (watching) setMsg('Reconnecting to PocketHole... your phone may drop off for a moment.'); }
   setTimeout(poll, watching ? 1000 : 3000);
@@ -546,11 +583,71 @@ $('show').onclick = () => { const p = $('pw'), t = p.type === 'password'; p.type
 $('rescan').onclick = scan;
 $('forget').onclick = async () => {
   if (!confirm('Forget the saved network? PocketHole will restart in setup mode.')) return;
-  try { await fetch('/api/forget', {method: 'POST'}); } catch (e) {}
+  try { await post('/api/forget', {}); } catch (e) {}
   $('headline').textContent = 'Restarting...'; $('detail').textContent = 'Rejoin the PocketHole Wi-Fi in a few seconds.';
 };
 
-poll(); scan();
+// ---- PIN: lock screen + settings -------------------------------------------
+function showLock() {
+  if (locked) return;
+  locked = true;
+  document.querySelectorAll('main > section, nav').forEach(s => s.classList.add('hidden'));
+  $('lock').classList.remove('hidden');
+  $('pword').textContent = 'Locked'; $('pdot').className = 'dot';
+  setTimeout(() => $('lockpin').focus(), 50);
+}
+function renderPin() {
+  $('pinstate').textContent = pinSet ? 'on' : 'off';
+  $('pinhelp').textContent = pinSet
+    ? 'This page asks for the PIN on each new phone or browser. Forgot it? Reset it on the PocketHole\u2019s screen (Controls).'
+    : 'Anyone on the PocketHole Wi-Fi can open this page. Set a PIN if you share the network.';
+  $('newpinlabel').textContent = pinSet ? 'New PIN (4 to 8 digits)' : 'PIN (4 to 8 digits)';
+  $('setpin').textContent = pinSet ? 'Change PIN' : 'Set PIN';
+  $('pinactions').classList.toggle('hidden', !pinSet);
+  $('removepin').classList.toggle('hidden', !pinSet);
+}
+$('lockform').onsubmit = async ev => {
+  ev.preventDefault();
+  const m = $('lockmsg');
+  try {
+    const r = await fetch('/api/login', {method: 'POST', headers: {'X-PocketHole': '1'},
+                                         body: new URLSearchParams({pin: $('lockpin').value})});
+    const j = await r.json();
+    if (j.ok) { location.reload(); return; }
+    m.textContent = j.error || 'Wrong PIN'; m.className = 'msg bad';
+    $('lockpin').value = ''; $('lockpin').focus();
+  } catch (e) { m.textContent = 'Could not reach PocketHole.'; m.className = 'msg bad'; }
+};
+$('pinform').onsubmit = async ev => {
+  ev.preventDefault();
+  const a = $('newpin').value, b = $('newpin2').value, m = $('pinmsg');
+  if (!/^[0-9]{4,8}$/.test(a)) { m.textContent = 'A PIN is 4 to 8 digits.'; m.className = 'msg bad'; return; }
+  if (a !== b) { m.textContent = 'The two PINs don\u2019t match.'; m.className = 'msg bad'; return; }
+  const j = await post('/api/pin', {action: 'set', pin: a});
+  m.textContent = j.ok ? (pinSet ? 'PIN changed. Other devices need the new PIN.' : 'PIN set. This browser stays signed in.') : j.error;
+  m.className = 'msg ' + (j.ok ? 'ok' : 'bad');
+  if (j.ok) { pinSet = true; $('newpin').value = $('newpin2').value = ''; renderPin(); }
+};
+$('removepin').onclick = async () => {
+  if (!confirm('Remove the PIN? Anyone on the PocketHole Wi-Fi will be able to open this page.')) return;
+  const j = await post('/api/pin', {action: 'remove'});
+  if (j.ok) { pinSet = false; renderPin(); toast('PIN removed'); }
+};
+$('signout').onclick = async () => { await post('/api/logout', {}); location.reload(); };
+$('signoutall').onclick = async () => {
+  if (!confirm('Sign out every phone and browser, including this one?')) return;
+  await post('/api/logout', {all: '1'}); location.reload();
+};
+
+(async function start() {
+  try {
+    const a = await getJSON('/api/auth');
+    pinSet = a.pin;
+    renderPin();
+    if (a.pin && !a.authed) { showLock(); return; }
+  } catch (e) {}
+  poll(); scan();
+})();
 </script>
 </body>
 </html>

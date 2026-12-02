@@ -54,11 +54,13 @@ typedef struct {
     uint32_t ai_flagged;
     uint32_t paused_s;      // seconds of pause left, 0 = blocking
     bool signin_needed;     // upstream Wi-Fi shows a login page (blocking paused)
+    bool pin_set;           // dashboard PIN set (Controls offers a reset)
 } ui_model_t;
 
 // What the screen's buttons do; set by the firmware (NULL members are ignored).
 typedef struct {
     void (*pause)(uint32_t minutes);  // 0 = resume
+    void (*reset_pin)(void);          // forgot the dashboard PIN: holding the device is enough
 } ui_actions_t;
 
 void ui_set_actions(const ui_actions_t *actions);

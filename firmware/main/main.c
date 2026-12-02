@@ -10,6 +10,8 @@
 // Milestone 7: dashboard (per-device stats, editable allow-list, pause).
 // Milestone 8: signed cloud updates (blocklist A/B, model, firmware OTA).
 // Milestone 9: upstream sign-in pages, DNS fallback, WPA2/WPA3-Enterprise.
+// Milestone 10: encrypted upstream DNS (DNS-over-TLS); 11: DNS over TCP.
+// Milestone 12: optional dashboard PIN.
 
 #include <string.h>
 
@@ -17,6 +19,7 @@
 #include "bypass_domains.h"
 #include "bypass_guard.h"
 #include "classifier.h"
+#include "auth.h"
 #include "controls.h"
 #include "updater.h"
 #include "uplink_probe.h"
@@ -118,6 +121,7 @@ void app_main(void)
     ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
     ESP_ERROR_CHECK(controls_init());  // saved allow-list replaces the empty one
     ESP_ERROR_CHECK(bypass_guard_start(wifi_bridge_ap_netif(), wifi_bridge_ap_ip()));
+    ESP_ERROR_CHECK(auth_init());
     ESP_ERROR_CHECK(portal_start());
     display_start();  // optional: blocking keeps working if the panel fails
     uplink_probe_start();

@@ -32,6 +32,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ✅ milestone 5 |
 | Cloud sync & OTA | ✅ milestone 8: signed daily updates via GitHub Actions; A/B blocklist, model, firmware with rollback |
 | Dashboard & controls | ✅ milestone 7: per-device stats, top blocked, editable allow-list, pause (web + screen) |
+| Dashboard PIN | ✅ milestone 12: optional PIN, rate-limited sign-in, reset from the screen |
 
 ## Layout
 
@@ -47,6 +48,7 @@ firmware/                     ESP-IDF v5.5 project
     bypass_guard.c            lwIP glue for bypass protection (input hook + AP output wrapper)
     classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
     controls.c                allow-list (NVS, live swap), pause timer, device nicknames
+    auth.c                    dashboard PIN (salted hash) and sessions in NVS
     updater.c                 signed manifest check; blocklist A/B swap, model write, HTTPS OTA
     uplink_probe.c            detects upstream sign-in pages (hotel / campus captive portals)
     dot_client.c              DNS-over-TLS to the resolver: pipelined, keepalive, fallback
@@ -159,7 +161,7 @@ page has four tabs:
 - **Allow-list:** add a domain (a pasted link works too) or remove one. Allowed domains and
   their subdomains are never blocked by the lists or the AI. Up to 200 entries, saved in NVS and
   applied on the next lookup, with no reboot.
-- **Wi-Fi:** switch or forget the upstream network.
+- **Settings:** switch or forget the upstream network; set, change or remove the dashboard PIN.
 
 Pausing lets everything through, though the opt-out signals for Firefox DoH and iCloud Private
 Relay still apply. The screen's Controls page offers the same pause. Per-device stats live in
@@ -167,11 +169,30 @@ RAM and reset on reboot; the top-k lists use the Space-Saving algorithm, so they
 memory.
 
 API (all JSON; POST bodies are form-encoded): `GET /api/status`, `/api/devices`, `/api/top`,
-`/api/allow`; `POST /api/allow` (`action=add|remove&domain=`), `/api/pause` (`minutes=`, `0`
-resumes), `/api/device` (`mac=&name=`), `/api/connect`, `/api/forget`.
+`/api/allow`, `/api/auth`; `POST /api/allow` (`action=add|remove&domain=`), `/api/pause`
+(`minutes=`, `0` resumes), `/api/device` (`mac=&name=`), `/api/connect`, `/api/forget`,
+`/api/login` (`pin=`), `/api/logout` (`all=1` signs out every device), `/api/pin`
+(`action=set&pin=` or `action=remove`). POSTs must carry an `X-PocketHole` header.
 
-> Anyone who knows the PocketHole Wi-Fi password can use the dashboard. That's fine for a
-> personal device; a PIN for shared setups is listed under next milestones.
+### Dashboard PIN
+
+With no PIN, anyone on the PocketHole Wi-Fi can use the dashboard. On a shared network, set a
+PIN (4 to 8 digits) under **Settings**. Each new phone or browser then asks for it once and stays
+signed in (a year-long `HttpOnly`, `SameSite=Strict` cookie). Changing the PIN signs out every
+other device; **Sign out everywhere** does the same without changing it.
+
+- The PIN is stored as PBKDF2-HMAC-SHA256 with a random salt (2000 rounds), sessions as SHA-256
+  hashes of 128-bit random tokens (newest 8 kept), all in NVS, so reboots and updates don't
+  sign anyone out.
+- Wrong PINs are rate-limited per client: four are free, then each one locks that client out
+  for 30 s, 1 min, 5 min, then 15 min.
+- Forgot it? The screen's **Controls** page shows **Reset dashboard PIN** while one is set. Tap
+  it twice within 5 s; holding the device counts as owning it.
+- Every API request must be addressed to `192.168.44.1` (so a website can't reach the API by
+  pointing its own name at that address, "DNS rebinding"), and POSTs need the `X-PocketHole`
+  header, which a cross-site form can't add.
+
+The setup portal before the first network is saved stays open: there's no PIN to ask for yet.
 
 ## Status screen
 
@@ -186,7 +207,7 @@ Swipe between four pages:
 - **Recent:** the last 8 distinct blocked names, live. Long names are shortened from the
   front so the domain stays readable.
 - **Controls:** pause blocking for 15 min or 1 hour, or resume. While paused, Home turns amber
-  and counts down.
+  and counts down. While a dashboard PIN is set, **Reset dashboard PIN** (two taps) removes it.
 - **Join:** a Wi-Fi QR code for the PocketHole network plus the portal address. With no saved
   network the screen opens here and stays at full brightness; once the uplink comes up it
   slides back to Home.
@@ -202,7 +223,12 @@ make -C tests/ui        # needs one `idf.py build` first to fetch LVGL; PNGs lan
 ```
 
 Use it to check layout changes before flashing. The renders above come from it, and it
-simulates a tap on the Controls page to check that the pause button is wired up.
+simulates taps on the Controls page to check that the pause button is wired up and that the
+PIN reset needs two taps.
+
+The LVGL draw buffer lives in internal DMA RAM (10 lines, 7.4 KB): the AMOLED's SPI driver can't
+send from PSRAM, and with the buffer there the screen stayed blank ("Failed to allocate priv TX
+buffer").
 
 ## How the blocklist works
 
@@ -446,5 +472,4 @@ under AddressSanitizer and UBSan.
 
 ## Next milestones
 
-1. **Dashboard PIN** for shared networks.
-2. **Persist stats** (devices, top blocked, counters) across reboots.
+1. **Persist stats** (devices, top blocked, counters) across reboots.

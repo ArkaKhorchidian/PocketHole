@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c"
+    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c" "auth.c"
     INCLUDE_DIRS "." "lwip_hooks"
     EMBED_TXTFILES "portal.html" "update_pubkey.pem"
     PRIV_REQUIRES pocketcore esp_wifi esp_netif esp_event esp_timer esp_http_server

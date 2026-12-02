@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "auth.h"
+#include "auth_core.h"
 #include "blocklist_store.h"
 #include "bypass_guard.h"
 #include "classifier.h"
@@ -17,6 +19,7 @@
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
@@ -587,6 +590,164 @@ static esp_err_t handle_device_name(httpd_req_t *req)
     return send_result(req, err == ESP_OK, err == ESP_OK ? NULL : "Couldn't save");
 }
 
+// ---- access control ----------------------------------------------------------
+
+static uint32_t peer_ip(httpd_req_t *req)
+{
+    struct sockaddr_in6 a;  // lwIP may hand back an IPv4-mapped address
+    socklen_t len = sizeof(a);
+    int fd = httpd_req_to_sockfd(req);
+    if (getpeername(fd, (struct sockaddr *)&a, &len) != 0) {
+        return 0;
+    }
+    if (a.sin6_family == AF_INET) {
+        return ((struct sockaddr_in *)&a)->sin_addr.s_addr;
+    }
+    return a.sin6_addr.un.u32_addr[3];
+}
+
+static bool header(httpd_req_t *req, const char *name, char *out, size_t sz)
+{
+    size_t n = httpd_req_get_hdr_value_len(req, name);
+    if (n == 0 || n >= sz) {
+        out[0] = '\0';
+        return false;
+    }
+    return httpd_req_get_hdr_value_str(req, name, out, sz) == ESP_OK;
+}
+
+static esp_err_t refuse(httpd_req_t *req, const char *status, const char *body)
+{
+    httpd_resp_set_status(req, status);
+    return send_json(req, body);
+}
+
+// Every API request: addressed to us by IP (a page on another site that
+// re-points its own name at 192.168.44.1, "DNS rebinding", can't call us),
+// POSTs carry X-PocketHole (a cross-site <form> can't add it), and once a PIN
+// is set, a session cookie.
+static bool gate(httpd_req_t *req, bool open)
+{
+    char host[48], ip[20];
+    uint32_t ap = wifi_bridge_ap_ip();
+    const uint8_t *b = (const uint8_t *)&ap;
+    snprintf(ip, sizeof(ip), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    size_t iplen = strlen(ip);
+    if (!header(req, "Host", host, sizeof(host)) || strncmp(host, ip, iplen) != 0 ||
+        (host[iplen] != '\0' && strcmp(host + iplen, ":80") != 0)) {
+        refuse(req, "403 Forbidden", "{\"ok\":false,\"error\":\"Open the dashboard at its IP address\"}");
+        return false;
+    }
+    char xph[8];
+    if (req->method == HTTP_POST && !header(req, "X-PocketHole", xph, sizeof(xph))) {
+        refuse(req, "403 Forbidden", "{\"ok\":false,\"error\":\"Missing X-PocketHole header\"}");
+        return false;
+    }
+    if (!open) {
+        char cookie[256];
+        header(req, "Cookie", cookie, sizeof(cookie));
+        if (!auth_session_ok(cookie)) {
+            refuse(req, "401 Unauthorized", "{\"ok\":false,\"error\":\"locked\",\"locked\":true}");
+            return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    esp_err_t (*fn)(httpd_req_t *req);
+    bool open;  // reachable without a session (only the sign-in itself)
+} api_route_t;
+
+static esp_err_t gated(httpd_req_t *req)
+{
+    const api_route_t *r = req->user_ctx;
+    return gate(req, r->open) ? r->fn(req) : ESP_OK;
+}
+
+static void set_session_cookie(httpd_req_t *req, const char *token)
+{
+    static char cookie[96];  // must outlive the response send
+    snprintf(cookie, sizeof(cookie), AUTH_COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
+             token);
+    httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+}
+
+static esp_err_t handle_auth_state(httpd_req_t *req)
+{
+    char cookie[256];
+    header(req, "Cookie", cookie, sizeof(cookie));
+    char body[64];
+    snprintf(body, sizeof(body), "{\"pin\":%s,\"authed\":%s}", auth_pin_set() ? "true" : "false",
+             auth_session_ok(cookie) ? "true" : "false");
+    return send_json(req, body);
+}
+
+// POST pin=1234
+static esp_err_t handle_login(httpd_req_t *req)
+{
+    char form[FORM_MAX], pin[16], token[AUTH_TOKEN_HEX + 1];
+    if (read_body(req, form, sizeof(form)) < 0 || !form_get_field(form, "pin", pin, sizeof(pin))) {
+        return send_result(req, false, "Enter the PIN");
+    }
+    uint32_t wait = 0;
+    switch (auth_login(peer_ip(req), pin, token, &wait)) {
+    case AUTH_OK:
+        set_session_cookie(req, token);
+        return send_result(req, true, NULL);
+    case AUTH_LOCKED: {
+        char body[120];
+        snprintf(body, sizeof(body),
+                 "{\"ok\":false,\"error\":\"Too many wrong PINs. Try again in %lu s.\",\"wait\":%lu}",
+                 (unsigned long)wait, (unsigned long)wait);
+        return refuse(req, "429 Too Many Requests", body);
+    }
+    case AUTH_NO_PIN:
+        return send_result(req, true, NULL);
+    default:
+        return send_result(req, false, "Wrong PIN");
+    }
+}
+
+// POST all=1 signs out every device
+static esp_err_t handle_logout(httpd_req_t *req)
+{
+    char form[FORM_MAX], all[4] = "", cookie[256];
+    if (read_body(req, form, sizeof(form)) >= 0) {
+        form_get_field(form, "all", all, sizeof(all));
+    }
+    header(req, "Cookie", cookie, sizeof(cookie));
+    if (all[0] == '1') {
+        auth_logout_all();
+    } else {
+        auth_logout(cookie);
+    }
+    httpd_resp_set_hdr(req, "Set-Cookie", AUTH_COOKIE "=; Path=/; Max-Age=0");
+    return send_result(req, true, NULL);
+}
+
+// POST action=set&pin=1234  |  action=remove   (needs a session once a PIN exists)
+static esp_err_t handle_pin(httpd_req_t *req)
+{
+    char form[FORM_MAX], action[8], pin[16], token[AUTH_TOKEN_HEX + 1];
+    if (read_body(req, form, sizeof(form)) < 0 || !form_get_field(form, "action", action, sizeof(action))) {
+        return send_result(req, false, "Bad request");
+    }
+    if (strcmp(action, "remove") == 0) {
+        auth_clear_pin();
+        return send_result(req, true, NULL);
+    }
+    if (strcmp(action, "set") != 0 || !form_get_field(form, "pin", pin, sizeof(pin)) ||
+        !auth_pin_valid(pin)) {
+        return send_result(req, false, "A PIN is 4 to 8 digits");
+    }
+    if (auth_set_pin(pin, token) != ESP_OK) {
+        return send_result(req, false, "Couldn't save the PIN");
+    }
+    set_session_cookie(req, token);  // this device stays signed in
+    return send_result(req, true, NULL);
+}
+
 static esp_err_t handle_not_found(httpd_req_t *req, httpd_err_code_t code)
 {
     httpd_resp_set_status(req, "302 Found");
@@ -608,7 +769,7 @@ esp_err_t portal_start(void)
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;   // captive checks open many short connections
     cfg.max_open_sockets = 6;
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 24;
 
     httpd_handle_t server;
     esp_err_t err = httpd_start(&server, &cfg);
@@ -617,23 +778,36 @@ esp_err_t portal_start(void)
         return err;
     }
 
-    const httpd_uri_t routes[] = {
-        {.uri = "/", .method = HTTP_GET, .handler = handle_index},
-        {.uri = "/api/status", .method = HTTP_GET, .handler = handle_status},
-        {.uri = "/api/scan", .method = HTTP_GET, .handler = handle_scan},
-        {.uri = "/api/connect", .method = HTTP_POST, .handler = handle_connect},
-        {.uri = "/api/forget", .method = HTTP_POST, .handler = handle_forget},
-        {.uri = "/api/devices", .method = HTTP_GET, .handler = handle_devices},
-        {.uri = "/api/top", .method = HTTP_GET, .handler = handle_top},
-        {.uri = "/api/allow", .method = HTTP_GET, .handler = handle_allow_get},
-        {.uri = "/api/allow", .method = HTTP_POST, .handler = handle_allow_post},
-        {.uri = "/api/pause", .method = HTTP_POST, .handler = handle_pause},
-        {.uri = "/api/device", .method = HTTP_POST, .handler = handle_device_name},
-        {.uri = "/api/update", .method = HTTP_POST, .handler = handle_update},
-        {.uri = "/api/recheck", .method = HTTP_POST, .handler = handle_recheck},
+    httpd_uri_t index = {.uri = "/", .method = HTTP_GET, .handler = handle_index};
+    httpd_register_uri_handler(server, &index);
+
+    // Every API route goes through gate(); see above.
+    static const struct {
+        const char *uri;
+        httpd_method_t method;
+        api_route_t route;
+    } api[] = {
+        {"/api/auth", HTTP_GET, {handle_auth_state, true}},
+        {"/api/login", HTTP_POST, {handle_login, true}},
+        {"/api/logout", HTTP_POST, {handle_logout, false}},
+        {"/api/pin", HTTP_POST, {handle_pin, false}},
+        {"/api/status", HTTP_GET, {handle_status, false}},
+        {"/api/scan", HTTP_GET, {handle_scan, false}},
+        {"/api/connect", HTTP_POST, {handle_connect, false}},
+        {"/api/forget", HTTP_POST, {handle_forget, false}},
+        {"/api/devices", HTTP_GET, {handle_devices, false}},
+        {"/api/top", HTTP_GET, {handle_top, false}},
+        {"/api/allow", HTTP_GET, {handle_allow_get, false}},
+        {"/api/allow", HTTP_POST, {handle_allow_post, false}},
+        {"/api/pause", HTTP_POST, {handle_pause, false}},
+        {"/api/device", HTTP_POST, {handle_device_name, false}},
+        {"/api/update", HTTP_POST, {handle_update, false}},
+        {"/api/recheck", HTTP_POST, {handle_recheck, false}},
     };
-    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
-        httpd_register_uri_handler(server, &routes[i]);
+    for (size_t i = 0; i < sizeof(api) / sizeof(api[0]); i++) {
+        httpd_uri_t u = {.uri = api[i].uri, .method = api[i].method, .handler = gated,
+                         .user_ctx = (void *)&api[i].route};
+        httpd_register_uri_handler(server, &u);
     }
     httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, handle_not_found);
 
