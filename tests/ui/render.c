@@ -92,6 +92,11 @@ int main(void)
         snprintf(m.recent[i], sizeof(m.recent[i]), "%s", recent[i]);
     }
     m.recent_count = UI_RECENT_MAX;
+    m.ai_ready = true;
+    m.recent_kind[1] = UI_RECENT_AI_BLOCK;
+    m.recent_kind[5] = UI_RECENT_AI_FLAG;
+    m.ai_blocked = 37;
+    m.ai_flagged = 112;
     shot(disp, &m, UI_PAGE_HOME, "4_online_home");
     shot(disp, &m, UI_PAGE_RECENT, "5_online_recent");
     shot(disp, &m, UI_PAGE_JOIN, "6_online_join");

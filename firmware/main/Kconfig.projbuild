@@ -60,6 +60,26 @@ menu "PocketHole"
             Protects the AMOLED from burn-in. Tap to wake. The screen stays
             bright while the device is waiting to be set up.
 
+    choice POCKETHOLE_AI_MODE
+        prompt "AI classifier (TinyML) for domains on no list"
+        default POCKETHOLE_AI_MODE_AUTO
+        help
+            A TensorFlow Lite Micro model scores names that aren't on any
+            blocklist. Names under the top ~50k popular sites are never
+            scored. Measured on sites unseen in training: the block
+            threshold catches ~9% of new ad domains at ~0.02% false
+            positives; the flag threshold ~19% at ~0.1%.
+
+        config POCKETHOLE_AI_MODE_AUTO
+            bool "Auto: block very confident, flag the rest"
+        config POCKETHOLE_AI_MODE_FLAG
+            bool "Flag only: count and show, never block"
+        config POCKETHOLE_AI_MODE_AGGRESSIVE
+            bool "Aggressive: block everything above the flag threshold"
+        config POCKETHOLE_AI_MODE_OFF
+            bool "Off"
+    endchoice
+
     menu "Bypass protection"
 
         config POCKETHOLE_BYPASS_REDIRECT_DNS

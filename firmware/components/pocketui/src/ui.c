@@ -12,6 +12,7 @@
 #define C_ACCENT  0x3DDC97
 #define C_WARN    0xF5B942
 #define C_BAD     0xFF6B6B
+#define C_AI      0xB18CFF
 
 #define W 368
 #define H 448
@@ -27,6 +28,8 @@ static lv_obj_t *s_arc, *s_big, *s_big_caption, *s_ratio, *s_uplink, *s_meta;
 // Recent
 static lv_obj_t *s_recent_rows[UI_RECENT_MAX];
 static lv_obj_t *s_recent_empty;
+static lv_obj_t *s_recent_sub;
+static lv_obj_t *s_recent_legend;
 // Join
 static lv_obj_t *s_join_title, *s_join_hint, *s_qr, *s_join_creds, *s_join_url;
 static char s_qr_payload[256];  // "WIFI:T:WPA;S:<escaped>;P:<escaped>;;"
@@ -139,14 +142,14 @@ static void build_recent(lv_obj_t *t)
 {
     lv_obj_t *title = label(t, &lv_font_montserrat_20, C_TEXT, "Just blocked");
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 24, 26);
-    lv_obj_t *sub = label(t, &lv_font_montserrat_14, C_MUTED, "Live, newest first");
-    lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 24, 54);
+    s_recent_sub = label(t, &lv_font_montserrat_14, C_MUTED, "Live, newest first");
+    lv_obj_align(s_recent_sub, LV_ALIGN_TOP_LEFT, 24, 54);
 
     for (int i = 0; i < UI_RECENT_MAX; i++) {
         lv_obj_t *row = lv_obj_create(t);
         lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, W - 48, 38);
-        lv_obj_align(row, LV_ALIGN_TOP_LEFT, 24, 88 + i * 40);
+        lv_obj_set_size(row, W - 48, 34);
+        lv_obj_align(row, LV_ALIGN_TOP_LEFT, 24, 84 + i * 36);
         lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
         lv_obj_set_style_border_width(row, 1, 0);
         lv_obj_set_style_border_color(row, lv_color_hex(0x1A1F1C), 0);
@@ -162,6 +165,22 @@ static void build_recent(lv_obj_t *t)
         lv_obj_set_style_opa(row, (lv_opa_t)(255 - i * 22), 0);
         lv_obj_set_hidden(row, true);
         s_recent_rows[i] = row;
+    }
+
+    // Legend: why each name is here.
+    s_recent_legend = lv_obj_create(t);
+    lv_obj_remove_style_all(s_recent_legend);
+    lv_obj_set_size(s_recent_legend, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(s_recent_legend, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_recent_legend, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_recent_legend, 6, 0);
+    lv_obj_align(s_recent_legend, LV_ALIGN_BOTTOM_MID, 0, -40);
+    static const struct { uint32_t color; const char *text; } keys[] = {
+        {C_BAD, "list   "}, {C_AI, "AI blocked   "}, {C_WARN, "AI flagged"}};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        dot(s_recent_legend, 7, keys[i].color);
+        label(s_recent_legend, &lv_font_montserrat_14, C_MUTED, keys[i].text);
     }
 
     s_recent_empty = label(t, &lv_font_montserrat_16, C_MUTED,
@@ -340,10 +359,23 @@ static void update_recent(const ui_model_t *m)
                 snprintf(shown[i], sizeof(shown[i]), "%s", m->recent[i]);
                 fit_tail(lv_obj_get_child(row, 1), m->recent[i], NAME_W);
             }
+            static const uint32_t kind_color[] = {C_BAD, C_AI, C_WARN};
+            uint8_t k = m->recent_kind[i] < 3 ? m->recent_kind[i] : 0;
+            lv_obj_set_style_bg_color(lv_obj_get_child(row, 0), lv_color_hex(kind_color[k]), 0);
             lv_obj_set_hidden(row, false);
         } else {
             lv_obj_set_hidden(row, true);
         }
+    }
+    lv_obj_set_hidden(s_recent_legend, !m->ai_ready);
+    if (m->ai_ready && (m->ai_blocked || m->ai_flagged)) {
+        char sub[64], b[16], f[16];
+        ui_format_count(m->ai_blocked, b, sizeof(b));
+        ui_format_count(m->ai_flagged, f, sizeof(f));
+        snprintf(sub, sizeof(sub), "AI caught %s new, flagged %s", b, f);
+        lv_label_set_text(s_recent_sub, sub);
+    } else {
+        lv_label_set_text(s_recent_sub, m->ai_ready ? "Live, newest first  |  AI on" : "Live, newest first");
     }
     if (n) {
         lv_obj_set_hidden(s_recent_empty, true);

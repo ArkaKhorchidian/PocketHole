@@ -147,19 +147,23 @@ def parse_line(line: str) -> tuple[str | None, bool]:
 USER_AGENT = "pockethole-blocklist-builder"
 
 
-def fetch(url: str) -> str:
+def fetch_bytes(url: str) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read().decode("utf-8", "replace")
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read()
     except urllib.error.URLError as e:
         # python.org builds on macOS ship without a CA bundle until
         # "Install Certificates.command" is run; curl uses the system store.
         if not isinstance(e.reason, ssl.SSLError) or not shutil.which("curl"):
             raise
-        out = subprocess.run(["curl", "-fsSL", "--max-time", "120", "-A", USER_AGENT, url],
+        out = subprocess.run(["curl", "-fsSL", "--max-time", "300", "-A", USER_AGENT, url],
                              check=True, capture_output=True)
-        return out.stdout.decode("utf-8", "replace")
+        return out.stdout
+
+
+def fetch(url: str) -> str:
+    return fetch_bytes(url).decode("utf-8", "replace")
 
 
 def read_source(src: str) -> str:
@@ -230,7 +234,8 @@ def build(sources: list[str], allow_files: list[Path], verbose=True):
     n_redundant = len(kept) - len(pruned)
 
     stats = dict(per_source=per_source, raw=len(blocked), excepted=n_excepted,
-                 redundant=n_redundant, final=len(pruned))
+                 redundant=n_redundant, final=len(pruned),
+                 kept=kept)  # all blocked names before parent-pruning (ML training)
     return pruned, stats
 
 

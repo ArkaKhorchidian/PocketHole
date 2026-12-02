@@ -18,3 +18,8 @@ firmware/blocklist/
 tests/host/build/
 tests/ui/build/
 tests/ui/out/
+
+# ML training environment and scratch output
+tools/ml/.venv/
+tools/ml/out/
+__pycache__/

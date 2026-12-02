@@ -6,6 +6,7 @@
 
 #include "blocklist_store.h"
 #include "bypass_guard.h"
+#include "classifier.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_http_server.h"
@@ -79,6 +80,8 @@ static esp_err_t handle_status(httpd_req_t *req)
     blocklist_get_info(&bl);
     bypass_stats_t bs;
     bypass_guard_get_stats(&bs);
+    classifier_info_t ai;
+    classifier_get_info(&ai);
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -98,7 +101,9 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"list\":{\"count\":%lu,\"flash\":%s,\"built\":%lu,\"serial\":%lu,"
              "\"bloom_kb\":%lu},"
              "\"bypass\":{\"redirected\":%lu,\"dot\":%lu,\"doh_ip\":%lu,"
-             "\"doh_name\":%lu,\"canary\":%lu}}",
+             "\"doh_name\":%lu,\"canary\":%lu},"
+             "\"ai\":{\"ready\":%s,\"blocked\":%lu,\"flagged\":%lu,\"scored\":%lu,"
+             "\"us\":%lu}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -109,7 +114,9 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned long)(bl.bloom_bytes / 1024),
              (unsigned long)bs.dns_redirected, (unsigned long)(bs.dot_rejected + bs.dns_tcp_rejected),
              (unsigned long)bs.doh_rejected, (unsigned long)ds.doh_names,
-             (unsigned long)ds.canary);
+             (unsigned long)ds.canary,
+             ai.ready ? "true" : "false", (unsigned long)ds.ai_blocked,
+             (unsigned long)ds.ai_flagged, (unsigned long)ai.scored, (unsigned long)ai.last_us);
     esp_err_t r = send_json(req, body);
     free(body);
     return r;

@@ -2,6 +2,7 @@
 // Run: make -C tests/host
 
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,8 @@
 #include "bypass.h"
 #include "bypass_domains.h"
 #include "default_blocklist.h"
+#include "mlfeat.h"
+#include "mlfile.h"
 #include "dns_msg.h"
 #include "hashset.h"
 #include "webutil.h"
@@ -532,6 +535,132 @@ static void test_bypass_dns(void)
     hashset_free(&doh);
 }
 
+// Compare mlfeat_extract() with tools/ml/features.py on shared vectors, so
+// the model sees the same inputs on the device as in training.
+static void test_mlfeat_vectors(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    CHECK(f != NULL);
+    if (!f) return;
+    char line[2048];
+    uint32_t buckets = 0;
+    int cases = 0;
+    static float v[4096 + MLFEAT_NUMERIC];
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '#') {
+            const char *b = strstr(line, "buckets=");
+            if (b) buckets = (uint32_t)atoi(b + 8);
+            continue;
+        }
+        char *name = strtok(line, "|");
+        char *slots = strtok(NULL, "|");
+        char *nums = strtok(NULL, "|\n");
+        if (!name || !slots || !nums || !buckets) continue;
+        int set = mlfeat_extract(name, buckets, v);
+        int expected = 0;
+        for (char *t = strtok(slots, " "); t; t = strtok(NULL, " ")) {
+            int slot = atoi(t);
+            expected++;
+            if (v[slot] != 1.0f) {
+                fprintf(stderr, "  %s: slot %d missing\n", name, slot);
+                failures++;
+            }
+        }
+        CHECK(set == expected);  // and nothing extra set
+        int i = 0;
+        for (char *t = strtok(nums, " "); t && i < MLFEAT_NUMERIC; t = strtok(NULL, " "), i++) {
+            float want = strtof(t, NULL);
+            if (fabsf(v[buckets + i] - want) > 1e-5f) {
+                fprintf(stderr, "  %s: numeric[%d] = %f, python %f\n", name, i, v[buckets + i], want);
+                failures++;
+            }
+        }
+        CHECK(i == MLFEAT_NUMERIC);
+        cases++;
+    }
+    fclose(f);
+    CHECK(cases >= 10);
+}
+
+static void test_mlfile(void)
+{
+    static _Alignas(16) uint8_t img[MLFILE_HEADER_SIZE + 32];
+    const uint8_t blob[32] = "TFL3-not-really-a-model-but-ok.";
+    uint32_t v;
+    float f;
+    memset(img, 0, sizeof(img));
+    memcpy(img, "PHML", 4);
+    img[4] = 1;
+    img[6] = MLFILE_HEADER_SIZE;
+    v = MLFEAT_VERSION; memcpy(img + 8, &v, 4);
+    v = 4096;           memcpy(img + 12, &v, 4);
+    v = sizeof(blob);   memcpy(img + 16, &v, 4);
+    v = blfile_crc32(blob, sizeof(blob)); memcpy(img + 20, &v, 4);
+    f = 5.8f;           memcpy(img + 24, &f, 4);  // flag logit
+    f = 8.5f;           memcpy(img + 28, &f, 4);  // block logit
+    f = 0.62f;          memcpy(img + 40, &f, 4);
+    memcpy(img + MLFILE_HEADER_SIZE, blob, sizeof(blob));
+
+    mlfile_info_t info;
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_OK);
+    CHECK(info.buckets == 4096 && info.tflite_len == sizeof(blob));
+    CHECK(info.flag_logit > 5.79f && info.block_logit > 8.49f && info.guard_count == 0);
+    CHECK(info.test_recall > 0.61f && info.test_recall < 0.63f);
+    CHECK(((uintptr_t)info.tflite & 15) == 0);  // TFLM wants 16-byte alignment
+
+    CHECK(mlfile_parse(img, sizeof(img) - 1, &info) == MLFILE_TRUNCATED);
+    img[MLFILE_HEADER_SIZE + 3] ^= 1;
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_BAD_CRC);
+    img[MLFILE_HEADER_SIZE + 3] ^= 1;
+    v = MLFEAT_VERSION + 1; memcpy(img + 8, &v, 4);
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_FEATURE_MISMATCH);
+    v = MLFEAT_VERSION; memcpy(img + 8, &v, 4);
+    f = 9.0f; memcpy(img + 24, &f, 4);  // flag above block
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_BAD_PARAMS);
+    v = 1; memcpy(img + 52, &v, 4);     // guard pointing into the model
+    v = 64; memcpy(img + 48, &v, 4);
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_BAD_GUARD);
+    v = 0xFFFFFF00u; memcpy(img + 48, &v, 4);  // guard past the end
+    CHECK(mlfile_parse(img, sizeof(img), &info) == MLFILE_TRUNCATED);
+    CHECK(mlfile_parse((const uint8_t *)"no model\n", 9, &info) == MLFILE_NO_IMAGE);
+}
+
+// The trained model shipped in firmware/model/model.bin must parse, and its
+// popular-site guard must cover big sites but not ad networks.
+static void test_real_model(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("  (no %s, skipping)\n", path);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *img = aligned_alloc(16, ((size_t)n + 15) & ~(size_t)15);
+    CHECK(fread(img, 1, (size_t)n, f) == (size_t)n);
+    fclose(f);
+
+    mlfile_info_t info;
+    mlfile_result_t r = mlfile_parse(img, (size_t)n, &info);
+    CHECK(r == MLFILE_OK);
+    if (r == MLFILE_OK) {
+        hashset_t guard;
+        hashset_init_sorted(&guard, info.guard, info.guard_count);
+        CHECK(info.guard_count > 10000);
+        CHECK(hashset_matches(&guard, "www.google.com"));
+        CHECK(hashset_matches(&guard, "steamcommunity.com"));
+        CHECK(!hashset_matches(&guard, "doubleclick.net"));
+        CHECK(!hashset_matches(&guard, "x7k2q9zp-not-popular.example-adtech.com"));
+        CHECK(info.block_logit >= info.flag_logit);
+        printf("  model: %u KB, %u buckets, %u guard sites, flag p>=%.4f, block p>=%.4f\n",
+               (unsigned)(info.tflite_len / 1024), (unsigned)info.buckets,
+               (unsigned)info.guard_count, 1.0 / (1.0 + exp(-info.flag_logit)),
+               1.0 / (1.0 + exp(-info.block_logit)));
+    }
+    free(img);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -545,8 +674,15 @@ int main(int argc, char **argv)
     test_bloom();
     test_bypass();
     test_bypass_dns();
+    test_mlfile();
     if (argc > 1) {
         test_built_image(argv[1]);
+    }
+    if (argc > 2) {
+        test_mlfeat_vectors(argv[2]);
+    }
+    if (argc > 3) {
+        test_real_model(argv[3]);
     }
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

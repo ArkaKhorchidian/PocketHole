@@ -28,7 +28,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | DNS ad & tracker blocking (UDP 53 proxy, suffix match) | ✅ milestone 1 |
 | Zero-config captive setup portal | ✅ milestone 2 |
 | 100k+ domain blocklist in flash + Bloom filter | ✅ milestone 3: ~278k domains, 512 KB Bloom filter in PSRAM |
-| On-device TinyML classifier | ⏳ partition reserved (`model`, 1 MB) |
+| On-device TinyML classifier | ✅ milestone 6: TFLite Micro, blocks/flags new ad domains |
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ✅ milestone 5 |
 | Cloud sync & OTA | ⏳ dual OTA slots in partition table |
 | Dashboard & controls | 🟡 AMOLED status screen + web portal show live stats; per-device stats, allow-list, pause to come |
@@ -45,6 +45,7 @@ firmware/                     ESP-IDF v5.5 project
     blocklist_store.c         mmap + verify the flash list (seed-list fallback), size the Bloom filter
     display.c                 Waveshare BSP bring-up, 1 Hz UI refresh, idle dimming
     bypass_guard.c            lwIP glue for bypass protection (input hook + AP output wrapper)
+    classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
     lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
     portal.c / portal.html    HTTP setup page + JSON API, 302 for captive-network checks
@@ -56,14 +57,18 @@ firmware/                     ESP-IDF v5.5 project
     bloom.c                   Bloom filter (double hashing over the same 64-bit hash)
     bypass.c                  packet rules: DNS redirect + reply rewrite, DoT/DoH reject, checksums
     bypass_domains.c          DoH resolver hostnames + opt-out canary domains
+    mlfeat.c                  domain -> feature vector (mirrors tools/ml/features.py)
+    mlfile.c                  model image format: header, thresholds, CRC, guard table
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
   partitions.csv              16 MB: 2x 3 MB OTA, 4 MB blocklist (+4 MB spare slot), 1 MB model, storage
   blocklist/                  generated image (git-ignored)
+  model/                      trained classifier image + metrics.json (checked in)
 tools/
   build_blocklist.py          merge public lists -> firmware/blocklist/blocklist.bin
   allowlist.txt               domains never to block
+  ml/                         train.py, features.py, requirements.txt
 tests/host/                   unit tests for pocketcore + a Python->C image round trip
 tests/ui/                     renders the UI to PNGs on your laptop
 docs/ui/                      rendered screenshots
@@ -124,7 +129,8 @@ make -C tests/host
 
 Builds `pocketcore` with ASan/UBSan and checks hashing, suffix matching, DNS parsing, sinkhole and captive
 responses, form decoding, JSON escaping, bypass packet rewriting (checksums stay valid), the image format, Bloom filter false-positive rate, and
-an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats).
+an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats),
+C-vs-Python feature vectors, and the checked-in model image.
 
 ## Status screen
 
@@ -182,6 +188,51 @@ checks the name and every parent (`a.b.ads.com` → `b.ads.com` → `ads.com` �
 With 64-bit hashes, the chance a lookup wrongly matches is about 280k × 4 / 2⁶⁴ ≈ 6×10⁻¹⁴ per
 query, which is negligible.
 
+## How the AI classifier works
+
+Blocklists only know domains someone has already reported. PocketHole also runs a small neural
+network on the ESP32-S3 (TensorFlow Lite Micro, int8) that scores every name that is on no list.
+It needs no connection to anything.
+
+- **Features** (`mlfeat.c`, identical to `tools/ml/features.py`): character 3-, 4- and 5-grams,
+  label tokens and the leftmost label, hashed into 4,096 slots, plus 8 numeric features (length,
+  digits, hyphens, entropy, vowel ratio, ...). Host tests check that C and Python agree.
+- **Model:** dense 4,104 → 64 (ReLU) → 1 logit, 260 KB int8, run with ESP-NN kernels.
+- **Training data:** ~319k blocklisted names as positives. 1M clean names from the Cisco
+  Umbrella top 1M (real DNS lookups, subdomains included) and Tranco top 1M as negatives, after
+  removing anything a list covers.
+- **Honest evaluation:** the split is by site (registrable domain), so the test set only has names
+  from sites the model never saw. That's the closest offline stand-in for "a new ad domain that's
+  on no list yet".
+- **Popular-site guard:** names under the top ~48k Tranco sites are never scored. Without the
+  guard, the model flagged `steamcommunity.com` and `discordapp.com`; with it, none of the top
+  10k sites are flagged. The guard ships inside the model image (377 KB of hashes).
+- **Skipped names:** reverse lookups (`*.arpa`), `.local` / `.lan` names and allow-listed names are
+  never scored. Verdicts are cached, since A and AAAA lookups come in pairs.
+
+Results on unseen sites, excluding guarded names (`firmware/model/metrics.json`):
+
+| Threshold | Catches | False positives | Precision | Default action |
+|---|---|---|---|---|
+| Block (p ≥ 0.9998) | 9.3% of new ad domains | 0.02% | 99.5% | blocked |
+| Flag (p ≥ 0.997) | 19.1% | 0.11% | 98.7% | resolved, but counted and shown |
+
+The int8 model on the device matches the float model: AUC 0.864 vs 0.861, recall 18.8% vs 19.1%.
+Lexical features alone can't catch everything, so the lists stay the main defence and the model
+adds a cautious extra layer. `idf.py menuconfig` → PocketHole → AI classifier switches between
+*auto* (above), *flag only*, *aggressive* (block at the flag threshold) and *off*. The screen's
+Recent page marks AI catches in violet (blocked) and amber (flagged). The portal shows the
+counts and the inference time.
+
+Retraining (about 1 minute on a laptop):
+
+```bash
+/opt/homebrew/opt/python@3.12/bin/python3.12 -m venv tools/ml/.venv
+tools/ml/.venv/bin/pip install -r tools/ml/requirements.txt
+tools/ml/.venv/bin/python tools/ml/train.py        # writes firmware/model/model.bin + metrics.json
+cd firmware && idf.py -p /dev/cu.usbmodem* model-flash
+```
+
 ## How bypass protection works
 
 Some devices try to skip the DHCP-provided DNS server. PocketHole catches the common ways, for
@@ -225,10 +276,9 @@ caught.
 
 ## Next milestones
 
-1. **TinyML** classifier on lexical / n-gram domain features (TFLite Micro).
-2. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
+1. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
    status screen).
-3. **Cloud sync & OTA**: serve the blocklist image (its `serial` field is already there) and
+2. **Cloud sync & OTA**: serve the blocklist and model images (its `serial` field is already there) and
    firmware over HTTPS; the device downloads into the inactive slot/partition and verifies the CRC.
-4. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
+3. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
    WPA2-Enterprise (PEAP/MSCHAPv2) credentials in the portal.

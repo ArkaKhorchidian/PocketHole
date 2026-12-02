@@ -1,0 +1,34 @@
+{
+  "threshold": 5.832644032073975,
+  "buckets": 4096,
+  "hidden": 64,
+  "model_bytes": 265864,
+  "block_threshold": 8.494191216064452,
+  "guard_sites": 48242,
+  "test_float": {
+    "auc": 0.8612769486150005,
+    "recall": 0.1914092487662219,
+    "fpr": 0.001088173603116277,
+    "precision": 0.9869934024505184
+  },
+  "test_float_block": {
+    "recall": 0.09299945165417657,
+    "fpr": 0.00022078884700909966,
+    "precision": 0.9945269741985927
+  },
+  "test_int8_sample": {
+    "auc": 0.8637242359936397,
+    "recall": 0.18795888399412627,
+    "fpr": 0.0010813928339701536,
+    "precision": 0.987146529562982
+  },
+  "top10k_flagged": 0,
+  "top10k_flagged_without_guard": [
+    "steamcommunity.com",
+    "discordapp.com",
+    "njtzzrvg0lwj3bsn.info"
+  ],
+  "train_size": 1042903,
+  "positives": 319232,
+  "negatives": 1000000
+}

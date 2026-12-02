@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "blocklist_store.h"
+#include "classifier.h"
 #include "bsp/esp-bsp.h"
 #include "dns_proxy.h"
 #include "esp_log.h"
@@ -65,11 +66,17 @@ static void fill_model(ui_model_t *m)
     snprintf(m->portal_url, sizeof(m->portal_url), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
 
     static char recent[DNS_RECENT_MAX][DNS_RECENT_NAME_LEN];
-    int n = dns_proxy_recent_blocked(recent, UI_RECENT_MAX);
+    uint8_t kinds[DNS_RECENT_MAX];
+    int n = dns_proxy_recent_blocked(recent, kinds, UI_RECENT_MAX);
     for (int i = 0; i < n; i++) {
         strlcpy(m->recent[i], recent[i], sizeof(m->recent[i]));
+        // dns_recent_kind_t and ui_recent_kind_t share values.
+        m->recent_kind[i] = kinds[i];
     }
     m->recent_count = n;
+    m->ai_ready = classifier_ready();
+    m->ai_blocked = ds.ai_blocked;
+    m->ai_flagged = ds.ai_flagged;
 }
 
 // Runs in the LVGL task with the display lock held.

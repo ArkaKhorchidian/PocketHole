@@ -1,10 +1,10 @@
 idf_component_register(
-    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c"
+    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc"
     INCLUDE_DIRS "." "lwip_hooks"
     EMBED_TXTFILES "portal.html"
     PRIV_REQUIRES pocketcore esp_wifi esp_netif esp_event esp_timer esp_http_server
                   nvs_flash lwip esp_partition heap pocketui
-                  esp32_s3_touch_amoled_1_8
+                  esp32_s3_touch_amoled_1_8 espressif__esp-tflite-micro
 )
 
 # Flash the blocklist image with the app (`idf.py flash`), or on its own after
@@ -23,3 +23,14 @@ endif()
 esptool_py_flash_to_partition(flash "blocklist" "${blocklist_bin}")
 esptool_py_custom_target(blocklist-flash blocklist "partition_table_bin")
 esptool_py_flash_to_partition(blocklist-flash "blocklist" "${blocklist_bin}")
+
+# The trained classifier (tools/ml/train.py) is checked in, so a normal
+# `idf.py flash` includes it; `idf.py model-flash` updates only the model.
+set(model_bin "${PROJECT_DIR}/model/model.bin")
+if(EXISTS "${model_bin}")
+    esptool_py_flash_to_partition(flash "model" "${model_bin}")
+    esptool_py_custom_target(model-flash model "partition_table_bin")
+    esptool_py_flash_to_partition(model-flash "model" "${model_bin}")
+else()
+    message(WARNING "no ${model_bin}: the AI classifier will be off (run tools/ml/train.py)")
+endif()

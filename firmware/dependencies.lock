@@ -9,6 +9,30 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 0.5.3
+  espressif/esp-nn:
+    component_hash: 8fbf80c68542745b9fe5b83f50f10c724b319fbb1e06becb78be7810ef54952a
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com
+      type: service
+    version: 1.6.0
+  espressif/esp-tflite-micro:
+    component_hash: 32d270adbc2b824c37c913e0ffc08f2ff965871cd403ab2be001e809e2069f41
+    dependencies:
+    - name: espressif/esp-nn
+      registry_url: https://components.espressif.com
+      require: private
+      version: ^1.5.0
+    - name: idf
+      require: private
+      version: '>=5.1'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.4.4
   espressif/esp_codec_dev:
     component_hash: df70f10af8d7b922add7b9d07372c9c97ab356e58d72b7a892050227c2d44348
     dependencies:
@@ -213,9 +237,10 @@ dependencies:
     - esp32s3
     version: 2.0.3
 direct_dependencies:
+- espressif/esp-tflite-micro
 - idf
 - lvgl/lvgl
 - waveshare/esp32_s3_touch_amoled_1_8
-manifest_hash: 921759ee69513c38ec2e55ca7b82fadea8c2415aecf8d4eedf9c38ff47b59eb5
+manifest_hash: 24d94a2d71d6f142de80601db4e3126a23c82724c2fc7774be0c71442c057fa8
 target: esp32s3
 version: 2.0.0

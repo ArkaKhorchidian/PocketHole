@@ -64,6 +64,7 @@ input:focus{outline:2px solid var(--accent);outline-offset:-1px}
     </div>
     <div id="listinfo" class="meta"></div>
     <div id="bypassinfo" class="meta"></div>
+    <div id="aiinfo" class="meta"></div>
   </section>
 
   <section class="card">
@@ -131,6 +132,13 @@ function renderStatus(s) {
           (b.dot + b.doh_ip + b.doh_name) && (b.dot + b.doh_ip + b.doh_name).toLocaleString() + ' encrypted DNS',
         ].filter(Boolean).join(', ')
       : 'Bypass protection on';
+  }
+  if (s.ai) {
+    $('aiinfo').textContent = !s.ai.ready ? 'AI classifier off'
+      : (s.ai.blocked || s.ai.flagged)
+        ? 'AI caught ' + s.ai.blocked.toLocaleString() + ' new ad domains, flagged ' +
+          s.ai.flagged.toLocaleString() + ' (' + s.ai.us + ' \u00b5s per check)'
+        : 'AI classifier on (' + s.ai.us + ' \u00b5s per check)';
   }
   $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
   $('forget').classList.toggle('hidden', !s.configured);

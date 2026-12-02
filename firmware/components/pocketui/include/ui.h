@@ -17,6 +17,12 @@ extern "C" {
 #endif
 
 #define UI_RECENT_MAX 8
+
+typedef enum {
+    UI_RECENT_LIST = 0,  // on a blocklist
+    UI_RECENT_AI_BLOCK,  // blocked by the on-device classifier
+    UI_RECENT_AI_FLAG,   // classifier suspicious, still allowed
+} ui_recent_kind_t;
 #define UI_NAME_LEN   64
 
 enum { UI_PAGE_HOME = 0, UI_PAGE_RECENT, UI_PAGE_JOIN, UI_PAGE_COUNT };
@@ -41,6 +47,10 @@ typedef struct {
     char portal_url[40];
     int recent_count;
     char recent[UI_RECENT_MAX][UI_NAME_LEN];  // newest first
+    uint8_t recent_kind[UI_RECENT_MAX];       // ui_recent_kind_t
+    bool ai_ready;                            // classifier loaded
+    uint32_t ai_blocked;
+    uint32_t ai_flagged;
 } ui_model_t;
 
 // Build all pages on the display's active screen. Call with the LVGL lock held.

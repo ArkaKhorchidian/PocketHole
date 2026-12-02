@@ -6,12 +6,14 @@
 // Milestone 3: 100k+ domain blocklist mmapped from flash, Bloom filter in RAM.
 // Milestone 4: AMOLED status screen (LVGL) on the Waveshare ESP32-S3 board.
 // Milestone 5: bypass protection (DNS redirect, DoT/DoH blocking, opt-out canaries).
+// Milestone 6: TinyML classifier for ad/tracking domains on no list.
 
 #include <string.h>
 
 #include "blocklist_store.h"
 #include "bypass_domains.h"
 #include "bypass_guard.h"
+#include "classifier.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -85,6 +87,7 @@ void app_main(void)
 
     ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
     blocklist_attach_bloom(&s_blocklist);  // after Wi-Fi has taken its memory
+    classifier_start();  // optional: without a model, the lists alone decide
 
 #if CONFIG_POCKETHOLE_BYPASS_BLOCK_DOH
     ESP_ERROR_CHECK(hashset_init_from_strings(&s_canary, bypass_canary_domains,

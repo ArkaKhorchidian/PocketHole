@@ -11,6 +11,7 @@
 
 #include <string.h>
 
+#include "classifier.h"
 #include "dns_msg.h"
 #include "esp_log.h"
 #include "esp_netif_ip_addr.h"
@@ -45,10 +46,11 @@ static pending_t s_pending[PENDING_SLOTS];
 // Recently blocked names for the display, newest first. Written by the DNS
 // task, read by the UI task.
 static char s_recent[DNS_RECENT_MAX][DNS_RECENT_NAME_LEN];
+static uint8_t s_recent_kind[DNS_RECENT_MAX];
 static int s_recent_count;
 static portMUX_TYPE s_recent_mux = portMUX_INITIALIZER_UNLOCKED;
 
-static void remember_blocked(const char *name)
+static void remember_blocked(const char *name, dns_recent_kind_t kind)
 {
     char entry[DNS_RECENT_NAME_LEN];
     size_t n = strlen(name);
@@ -76,15 +78,20 @@ static void remember_blocked(const char *name)
         s_recent_count++;
     }
     memmove(s_recent[1], s_recent[0], (size_t)at * DNS_RECENT_NAME_LEN);
+    memmove(&s_recent_kind[1], &s_recent_kind[0], (size_t)at);
     memcpy(s_recent[0], entry, sizeof(entry));
+    s_recent_kind[0] = (uint8_t)kind;
     taskEXIT_CRITICAL(&s_recent_mux);
 }
 
-int dns_proxy_recent_blocked(char out[][DNS_RECENT_NAME_LEN], int max)
+int dns_proxy_recent_blocked(char out[][DNS_RECENT_NAME_LEN], uint8_t *kinds, int max)
 {
     taskENTER_CRITICAL(&s_recent_mux);
     int n = s_recent_count < max ? s_recent_count : max;
     memcpy(out, s_recent, (size_t)n * DNS_RECENT_NAME_LEN);
+    if (kinds) {
+        memcpy(kinds, s_recent_kind, (size_t)n);
+    }
     taskEXIT_CRITICAL(&s_recent_mux);
     return n;
 }
@@ -139,7 +146,13 @@ static uint16_t new_upstream_id(void)
     }
 }
 
-typedef enum { VERDICT_FORWARD, VERDICT_BLOCK, VERDICT_BLOCK_DOH, VERDICT_NXDOMAIN } verdict_t;
+typedef enum {
+    VERDICT_FORWARD,    // on no list: the classifier gets a say
+    VERDICT_ALLOWED,    // allow-listed: always forwarded, never scored
+    VERDICT_BLOCK,
+    VERDICT_BLOCK_DOH,
+    VERDICT_NXDOMAIN,
+} verdict_t;
 
 static verdict_t classify(const char *name)
 {
@@ -149,7 +162,7 @@ static verdict_t classify(const char *name)
         return VERDICT_NXDOMAIN;
     }
     if (hashset_matches(s_cfg.allowlist, name)) {
-        return VERDICT_FORWARD;
+        return VERDICT_ALLOWED;
     }
     if (s_cfg.doh_names && hashset_matches(s_cfg.doh_names, name)) {
         return VERDICT_BLOCK_DOH;
@@ -192,6 +205,22 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         ESP_LOGI(TAG, "NXDOMAIN %s (opt-out signal)", q.qname);
         return;
     }
+    // Not on any list: ask the classifier about new ad/tracking domains.
+    dns_recent_kind_t kind = DNS_RECENT_LIST;
+    if (v == VERDICT_FORWARD) {
+        float p;
+        classifier_verdict_t ai = classifier_check(q.qname, &p);
+        if (ai == CLASSIFIER_BLOCK) {
+            v = VERDICT_BLOCK;
+            kind = DNS_RECENT_AI_BLOCK;
+            s_stats.ai_blocked++;
+            ESP_LOGI(TAG, "AI BLOCK %s (p=%.4f)", q.qname, p);
+        } else if (ai == CLASSIFIER_FLAG) {
+            s_stats.ai_flagged++;
+            remember_blocked(q.qname, DNS_RECENT_AI_FLAG);
+            ESP_LOGI(TAG, "AI FLAG %s (p=%.4f), resolving anyway", q.qname, p);
+        }
+    }
     if (v == VERDICT_BLOCK || v == VERDICT_BLOCK_DOH) {
         size_t n = dns_build_sinkhole_response(buf, &q, CONFIG_POCKETHOLE_BLOCK_TTL,
                                                resp, sizeof(resp));
@@ -202,9 +231,11 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         if (v == VERDICT_BLOCK_DOH) {
             s_stats.doh_names++;
         }
-        remember_blocked(q.qname);
-        ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
-                 IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
+        remember_blocked(q.qname, kind);
+        if (kind == DNS_RECENT_LIST) {
+            ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
+                     IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
+        }
         return;
     }
 
@@ -333,6 +364,7 @@ static void dns_task(void *arg)
 esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg)
 {
     s_cfg = *cfg;
-    BaseType_t ok = xTaskCreate(dns_task, "dns_proxy", 6144, NULL, 5, NULL);
+    // 8 KB: TFLite Micro inference runs on this task.
+    BaseType_t ok = xTaskCreate(dns_task, "dns_proxy", 8192, NULL, 5, NULL);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
