@@ -62,6 +62,7 @@ input:focus{outline:2px solid var(--accent);outline-offset:-1px}
       <div><b id="bl">0</b><small>blocked</small></div>
       <div><b id="pct">0%</b><small>of lookups</small></div>
     </div>
+    <div id="listinfo" class="meta"></div>
   </section>
 
   <section class="card">
@@ -117,6 +118,10 @@ function renderStatus(s) {
   $('q').textContent = s.queries.toLocaleString();
   $('bl').textContent = s.blocked.toLocaleString();
   $('pct').textContent = (s.queries ? Math.round(100 * s.blocked / s.queries) : 0) + '%';
+  if (s.list) {
+    $('listinfo').textContent = s.list.count.toLocaleString() + ' ad & tracker domains on the list' +
+      (s.list.flash ? ' · updated ' + new Date(s.list.built * 1000).toLocaleDateString() : ' (built-in starter list)');
+  }
   $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
   $('forget').classList.toggle('hidden', !s.configured);
 

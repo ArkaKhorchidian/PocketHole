@@ -1,0 +1,11 @@
+[Adblock Plus 2.0]
+! comment
+||pixel.example.co.uk^
+||cdn.example.com/ads/banner.js
+||thirdparty.example.com^$third-party
+##.ad-banner
+@@||ok.metrics.example.io^
+||ads.allowed-parent.com^
+cosmetic-site.example.org##.ad-banner
+a-site.example.org,b-site.example.org#@#.sponsored
+procedural.example.org#?#.ad:has(> .label)

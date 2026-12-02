@@ -1,0 +1,16 @@
+# Never block these (or their subdomains), even if a source lists them.
+# Keeps common services working that aggressive lists sometimes break.
+# One domain per line.
+
+# OS connectivity checks: blocking these makes devices think there's no internet
+captive.apple.com
+connectivitycheck.gstatic.com
+clients3.google.com
+msftconnecttest.com
+msftncsi.com
+detectportal.firefox.com
+nmcheck.gnome.org
+
+# Commonly over-blocked
+s.youtube.com
+login.microsoftonline.com

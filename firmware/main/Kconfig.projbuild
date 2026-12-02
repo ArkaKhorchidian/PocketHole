@@ -37,6 +37,15 @@ menu "PocketHole"
         string "Upstream DNS resolver"
         default "1.1.1.1"
 
+    config POCKETHOLE_BLOOM_KB
+        int "Bloom filter size in RAM (KB, 0 = off)"
+        range 0 160
+        default 64
+        help
+            RAM prefilter in front of the flash blocklist. 64 KB gives about
+            3 bits per domain for a 170k list. It is shrunk automatically if
+            the heap can't spare it after Wi-Fi starts.
+
     config POCKETHOLE_BLOCK_TTL
         int "TTL (seconds) for sinkholed answers"
         default 60

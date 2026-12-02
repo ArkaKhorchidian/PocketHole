@@ -1,10 +1,11 @@
 # Name,     Type, SubType, Offset,   Size,     Flags
-# 4 MB flash: two OTA app slots, ~830 KB for the hashed blocklist
-# (~106k 64-bit hashes) and 64 KB for the TinyML model.
+# 4 MB flash: two 1.25 MB OTA app slots, 1.31 MB for the hashed blocklist
+# (~172k 64-bit hashes, written by tools/build_blocklist.py) and 64 KB for
+# the TinyML model.
 nvs,        data, nvs,     0x9000,   0x6000,
 otadata,    data, ota,     0xf000,   0x2000,
 phy_init,   data, phy,     0x11000,  0x1000,
-ota_0,      app,  ota_0,   0x20000,  0x180000,
-ota_1,      app,  ota_1,   0x1A0000, 0x180000,
-blocklist,  data, 0x40,    0x320000, 0xD0000,
+ota_0,      app,  ota_0,   0x20000,  0x140000,
+ota_1,      app,  ota_1,   0x160000, 0x140000,
+blocklist,  data, 0x40,    0x2A0000, 0x150000,
 model,      data, 0x41,    0x3F0000, 0x10000,

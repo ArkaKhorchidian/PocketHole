@@ -1,0 +1,7 @@
+# hosts format
+127.0.0.1 localhost
+0.0.0.0 0.0.0.0
+0.0.0.0 tracker.example.net
+0.0.0.0 ads.example.net   # inline comment
+127.0.0.1 Mixed.CASE.Example.org
+0.0.0.0 sub.tracker.example.net

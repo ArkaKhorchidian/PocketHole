@@ -3,11 +3,12 @@
 // Milestone 1: AP+STA bridge with NAPT, DHCP hands out the ESP32 as DNS,
 // and a DNS proxy that sinkholes domains on a built-in blocklist.
 // Milestone 2: captive setup portal; upstream credentials live in NVS.
+// Milestone 3: 100k+ domain blocklist mmapped from flash, Bloom filter in RAM.
 
 #include <string.h>
 
+#include "blocklist_store.h"
 #include "creds_store.h"
-#include "default_blocklist.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -59,11 +60,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    if (!hashset_init_from_strings(&s_blocklist, pockethole_default_blocklist,
-                                   pockethole_default_blocklist_len)) {
-        ESP_LOGE(TAG, "out of memory building blocklist");
-        return;
-    }
+    ESP_ERROR_CHECK(blocklist_load(&s_blocklist));
     hashset_init_sorted(&s_allowlist, NULL, 0);  // user allow-list comes with the web UI
 
     // Saved network from the portal wins; the menuconfig value is a dev fallback.
@@ -80,6 +77,7 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
+    blocklist_attach_bloom(&s_blocklist);  // after Wi-Fi has taken its memory
 
     const dns_proxy_config_t dns_cfg = {
         .blocklist = &s_blocklist,

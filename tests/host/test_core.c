@@ -3,8 +3,11 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "blfile.h"
+#include "bloom.h"
 #include "default_blocklist.h"
 #include "dns_msg.h"
 #include "hashset.h"
@@ -208,7 +211,140 @@ static void test_json_escape(void)
     CHECK(json_escape("ok", 2, tiny, sizeof(tiny)) && strcmp(tiny, "ok") == 0);
 }
 
-int main(void)
+// Build an image in memory the same way tools/build_blocklist.py does.
+static size_t make_image(uint8_t *buf, const uint64_t *h, uint32_t n)
+{
+    memset(buf, 0, BLFILE_HEADER_SIZE);
+    memcpy(buf, "PHBL", 4);
+    buf[4] = BLFILE_VERSION;
+    buf[6] = BLFILE_HEADER_SIZE;
+    memcpy(buf + 8, &n, 4);
+    memcpy(buf + BLFILE_HEADER_SIZE, h, n * 8);
+    uint32_t crc = blfile_crc32(buf + BLFILE_HEADER_SIZE, n * 8);
+    memcpy(buf + 16, &crc, 4);
+    return BLFILE_HEADER_SIZE + n * 8;
+}
+
+static void test_blfile(void)
+{
+    CHECK(blfile_crc32((const uint8_t *)"123456789", 9) == 0xCBF43926u);  // standard check value
+
+    static _Alignas(8) uint8_t img[BLFILE_HEADER_SIZE + 3 * 8];
+    uint64_t h[3] = {5, 10, 99};
+    size_t len = make_image(img, h, 3);
+    blfile_info_t info;
+    CHECK(blfile_parse(img, len, &info) == BLFILE_OK);
+    CHECK(info.count == 3 && info.hashes[2] == 99);
+
+    CHECK(blfile_parse(img, len - 1, &info) == BLFILE_TRUNCATED);
+    img[BLFILE_HEADER_SIZE] ^= 1;
+    CHECK(blfile_parse(img, len, &info) == BLFILE_BAD_CRC);
+    img[BLFILE_HEADER_SIZE] ^= 1;
+
+    uint64_t unsorted[3] = {5, 99, 10};
+    make_image(img, unsorted, 3);
+    CHECK(blfile_parse(img, len, &info) == BLFILE_NOT_SORTED);
+    uint64_t dup[3] = {5, 5, 10};
+    make_image(img, dup, 3);
+    CHECK(blfile_parse(img, len, &info) == BLFILE_NOT_SORTED);
+
+    uint8_t erased[64];
+    memset(erased, 0xFF, sizeof(erased));
+    CHECK(blfile_parse(erased, sizeof(erased), &info) == BLFILE_NO_IMAGE);
+
+    make_image(img, h, 0);  // header-only image is valid and empty
+    CHECK(blfile_parse(img, BLFILE_HEADER_SIZE, &info) == BLFILE_OK && info.count == 0);
+    img[4] = 2;
+    CHECK(blfile_parse(img, len, &info) == BLFILE_BAD_VERSION);
+}
+
+static uint64_t splitmix(uint64_t *s)
+{
+    uint64_t z = (*s += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+static void test_bloom(void)
+{
+    // 64 KB filter, 100k items (~5.2 bits/item): theory says ~9-10% FPs.
+    const uint32_t n = 100000, nbits = 64 * 1024 * 8;
+    uint8_t *bits = malloc(nbits / 8);
+    bloom_t b;
+    uint8_t k = bloom_optimal_k(nbits, n);
+    CHECK(k == 4);
+    bloom_init(&b, bits, nbits, k);
+    uint64_t seed = 1;
+    for (uint32_t i = 0; i < n; i++) bloom_add(&b, splitmix(&seed));
+    seed = 1;
+    uint32_t missing = 0;
+    for (uint32_t i = 0; i < n; i++) missing += !bloom_maybe(&b, splitmix(&seed));
+    CHECK(missing == 0);  // no false negatives, ever
+    uint32_t fp = 0;
+    for (uint32_t i = 0; i < n; i++) fp += bloom_maybe(&b, splitmix(&seed));
+    printf("  bloom: 100k items in 64 KB, k=%u, false positives %.2f%%\n", k, 100.0 * fp / n);
+    CHECK(fp < n * 12 / 100);
+
+    // A hash set with the filter attached answers exactly like one without.
+    const char *list[] = {"doubleclick.net", "ads.example.com"};
+    hashset_t set;
+    CHECK(hashset_init_from_strings(&set, list, 2));
+    bloom_init(&b, bits, 1024, bloom_optimal_k(1024, 2));
+    hashset_attach_bloom(&set, &b);
+    CHECK(hashset_matches(&set, "x.doubleclick.net"));
+    CHECK(hashset_matches(&set, "ads.example.com"));
+    CHECK(!hashset_matches(&set, "example.com"));
+    hashset_free(&set);
+    free(bits);
+}
+
+// Load an image produced by tools/build_blocklist.py from the fixtures and
+// check the Python and C sides agree on hashing and pruning.
+static void test_built_image(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    if (!f) return;
+    static _Alignas(8) uint8_t img[4096];
+    size_t len = fread(img, 1, sizeof(img), f);
+    fclose(f);
+
+    blfile_info_t info;
+    blfile_result_t r = blfile_parse(img, len, &info);
+    CHECK(r == BLFILE_OK);
+    if (r != BLFILE_OK) return;
+    hashset_t set;
+    hashset_init_sorted(&set, info.hashes, info.count);
+
+    // Blocked, from each input format (and their subdomains).
+    CHECK(hashset_matches(&set, "tracker.example.net"));
+    CHECK(hashset_matches(&set, "deep.sub.tracker.example.net"));
+    CHECK(hashset_matches(&set, "ads.example.net"));
+    CHECK(hashset_matches(&set, "mixed.case.example.org"));
+    CHECK(hashset_matches(&set, "wild.example.com"));
+    CHECK(hashset_matches(&set, "x.wild.example.com"));
+    CHECK(hashset_matches(&set, "metrics.example.io"));
+    CHECK(hashset_matches(&set, "pixel.example.co.uk"));
+    // Not blocked: parents, skipped adblock rules, junk, allow-list, exceptions.
+    CHECK(!hashset_matches(&set, "example.net"));
+    CHECK(!hashset_matches(&set, "cdn.example.com"));
+    CHECK(!hashset_matches(&set, "thirdparty.example.com"));
+    CHECK(!hashset_matches(&set, "localhost"));
+    CHECK(!hashset_matches(&set, "captive.apple.com"));
+    CHECK(!hashset_matches(&set, "ads.allowed-parent.com"));
+    // Cosmetic rules name the sites they style, not hosts to block.
+    CHECK(!hashset_matches(&set, "cosmetic-site.example.org"));
+    CHECK(!hashset_matches(&set, "a-site.example.org"));
+    CHECK(!hashset_matches(&set, "procedural.example.org"));
+    // Six survive: sub.tracker.example.net is pruned (its parent is listed),
+    // captive.apple.com and ads.allowed-parent.com are allow-listed. The
+    // @@||ok.metrics.example.io^ exception names a *child*, so the parent stays
+    // (and still covers it on the device: suffix blocking can't carve holes).
+    CHECK(info.count == 6);
+}
+
+int main(int argc, char **argv)
 {
     test_hashset();
     test_default_list();
@@ -217,6 +353,11 @@ int main(void)
     test_captive();
     test_form();
     test_json_escape();
+    test_blfile();
+    test_bloom();
+    if (argc > 1) {
+        test_built_image(argv[1]);
+    }
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

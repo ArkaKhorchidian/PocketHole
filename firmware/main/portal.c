@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "blocklist_store.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_http_server.h"
@@ -72,6 +73,8 @@ static esp_err_t handle_status(httpd_req_t *req)
 {
     wifi_bridge_status_t st;
     dns_proxy_stats_t ds;
+    blocklist_info_t bl;
+    blocklist_get_info(&bl);
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -87,12 +90,17 @@ static esp_err_t handle_status(httpd_req_t *req)
     snprintf(body, 1024,
              "{\"configured\":%s,\"connected\":%s,\"ssid\":\"%s\",\"ip\":\"" IPSTR "\","
              "\"rssi\":%d,\"captive\":%s,\"attempt\":\"%s\",\"attempt_ssid\":\"%s\","
-             "\"error\":\"%s\",\"queries\":%lu,\"blocked\":%lu,\"uptime\":%lld}",
+             "\"error\":\"%s\",\"queries\":%lu,\"blocked\":%lu,\"uptime\":%lld,"
+             "\"list\":{\"count\":%lu,\"flash\":%s,\"built\":%lu,\"serial\":%lu,"
+             "\"bloom_kb\":%lu}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
              (unsigned long)ds.queries, (unsigned long)ds.blocked,
-             (long long)(esp_timer_get_time() / 1000000));
+             (long long)(esp_timer_get_time() / 1000000),
+             (unsigned long)bl.count, bl.from_flash ? "true" : "false",
+             (unsigned long)bl.built_at, (unsigned long)bl.serial,
+             (unsigned long)(bl.bloom_bytes / 1024));
     esp_err_t r = send_json(req, body);
     free(body);
     return r;

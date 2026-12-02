@@ -53,9 +53,9 @@ bool hashset_init_from_strings(hashset_t *set, const char *const *domains, size_
 
 void hashset_init_sorted(hashset_t *set, const uint64_t *sorted, size_t n)
 {
+    memset(set, 0, sizeof(*set));
     set->hashes = sorted;
     set->count = n;
-    set->owned = NULL;
 }
 
 void hashset_free(hashset_t *set)
@@ -64,8 +64,19 @@ void hashset_free(hashset_t *set)
     memset(set, 0, sizeof(*set));
 }
 
+void hashset_attach_bloom(hashset_t *set, bloom_t *b)
+{
+    for (size_t i = 0; i < set->count; i++) {
+        bloom_add(b, set->hashes[i]);
+    }
+    set->bloom = b;
+}
+
 static bool contains_hash(const hashset_t *set, uint64_t h)
 {
+    if (set->bloom && !bloom_maybe(set->bloom, h)) {
+        return false;
+    }
     size_t lo = 0, hi = set->count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;

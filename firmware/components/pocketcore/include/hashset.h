@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bloom.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -18,6 +20,7 @@ typedef struct {
     const uint64_t *hashes;  // sorted ascending, unique
     size_t count;
     uint64_t *owned;         // non-NULL if we malloc'd the array
+    const bloom_t *bloom;    // optional prefilter; NULL = always search
 } hashset_t;
 
 // 64-bit FNV-1a over a lowercase domain name (no trailing dot).
@@ -31,6 +34,10 @@ bool hashset_init_from_strings(hashset_t *set, const char *const *domains, size_
 void hashset_init_sorted(hashset_t *set, const uint64_t *sorted, size_t n);
 
 void hashset_free(hashset_t *set);
+
+// Fill `b` (already bloom_init'ed) with every hash in the set and attach it,
+// so lookups that miss the filter skip the binary search.
+void hashset_attach_bloom(hashset_t *set, bloom_t *b);
 
 // Exact match on the full name.
 bool hashset_contains_exact(const hashset_t *set, const char *domain);

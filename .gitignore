@@ -13,3 +13,7 @@ tests/host/*.dSYM
 
 .DS_Store
 .vscode/
+
+# Generated blocklist image (tools/build_blocklist.py)
+firmware/blocklist/
+tests/host/build/

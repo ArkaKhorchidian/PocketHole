@@ -1,0 +1,2 @@
+allowed-parent.com
+captive.apple.com

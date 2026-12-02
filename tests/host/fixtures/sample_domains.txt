@@ -1,0 +1,6 @@
+# plain / wildcard domains
+*.wild.example.com
+metrics.example.io
+192.168.1.1
+not_a_domain
+captive.apple.com

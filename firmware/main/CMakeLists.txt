@@ -1,7 +1,24 @@
 idf_component_register(
-    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c"
+    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "portal.html"
     PRIV_REQUIRES pocketcore esp_wifi esp_netif esp_event esp_timer esp_http_server
-                  nvs_flash lwip
+                  nvs_flash lwip esp_partition heap
 )
+
+# Flash the blocklist image with the app (`idf.py flash`), or on its own after
+# rebuilding the list (`idf.py blocklist-flash`). A header-only image is
+# created if none exists yet, so the device falls back to the built-in list.
+set(blocklist_bin "${PROJECT_DIR}/blocklist/blocklist.bin")
+if(NOT EXISTS "${blocklist_bin}")
+    idf_build_get_property(python PYTHON)
+    execute_process(
+        COMMAND ${python} "${PROJECT_DIR}/../tools/build_blocklist.py" --empty --out "${blocklist_bin}"
+        RESULT_VARIABLE rc)
+    if(rc)
+        message(FATAL_ERROR "could not create ${blocklist_bin}")
+    endif()
+endif()
+esptool_py_flash_to_partition(flash "blocklist" "${blocklist_bin}")
+esptool_py_custom_target(blocklist-flash blocklist "partition_table_bin")
+esptool_py_flash_to_partition(blocklist-flash "blocklist" "${blocklist_bin}")
