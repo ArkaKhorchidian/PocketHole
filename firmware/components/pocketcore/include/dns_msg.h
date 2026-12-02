@@ -45,6 +45,12 @@ dns_parse_result_t dns_parse_query(const uint8_t *buf, size_t len, dns_query_t *
 size_t dns_build_sinkhole_response(const uint8_t *query, const dns_query_t *q,
                                    uint32_t ttl, uint8_t *out, size_t out_sz);
 
+// Captive-portal answer: A -> `ipv4` (network byte order) with TTL 0 so
+// clients re-ask once the uplink is back; every other type gets NODATA so
+// clients don't try IPv6. Returns the length, or 0 if out_sz is too small.
+size_t dns_build_captive_response(const uint8_t *query, const dns_query_t *q,
+                                  const uint8_t ipv4[4], uint8_t *out, size_t out_sz);
+
 // Build a SERVFAIL response (used when upstream is unreachable).
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz);

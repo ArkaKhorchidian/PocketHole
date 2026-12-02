@@ -38,8 +38,7 @@ typedef struct {
     uint8_t head[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
 } pending_t;
 
-static const hashset_t *s_block;
-static const hashset_t *s_allow;
+static dns_proxy_config_t s_cfg;
 static dns_proxy_stats_t s_stats;
 static pending_t s_pending[PENDING_SLOTS];
 
@@ -95,10 +94,10 @@ static uint16_t new_upstream_id(void)
 
 static bool is_blocked(const char *name)
 {
-    if (hashset_matches(s_allow, name)) {
+    if (hashset_matches(s_cfg.allowlist, name)) {
         return false;
     }
-    return hashset_matches(s_block, name);
+    return hashset_matches(s_cfg.blocklist, name);
     // Next milestone: Bloom filter in front, TinyML score for misses.
 }
 
@@ -111,6 +110,19 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
 
     if (dns_parse_query(buf, (size_t)len, &q) != DNS_PARSE_OK) {
         s_stats.dropped++;
+        return;
+    }
+
+    if (s_cfg.captive_active && s_cfg.captive_active()) {
+        // Setup mode / uplink down: point every name at the portal so the
+        // phone's captive-network check opens the setup page.
+        size_t n = dns_build_captive_response(buf, &q, (const uint8_t *)&s_cfg.portal_ip,
+                                              resp, sizeof(resp));
+        if (n) {
+            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+        }
+        s_stats.captive++;
+        ESP_LOGD(TAG, "CAPTIVE %s (type %u)", q.qname, q.qtype);
         return;
     }
 
@@ -218,7 +230,8 @@ static void dns_task(void *arg)
         return;
     }
     ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
-             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)s_block->count, (unsigned)s_allow->count);
+             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)s_cfg.blocklist->count,
+             (unsigned)s_cfg.allowlist->count);
 
     int maxfd = (srv > up ? srv : up) + 1;
     for (;;) {
@@ -247,10 +260,9 @@ static void dns_task(void *arg)
     }
 }
 
-esp_err_t dns_proxy_start(const hashset_t *blocklist, const hashset_t *allowlist)
+esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg)
 {
-    s_block = blocklist;
-    s_allow = allowlist;
+    s_cfg = *cfg;
     BaseType_t ok = xTaskCreate(dns_task, "dns_proxy", 6144, NULL, 5, NULL);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

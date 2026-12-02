@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PocketHole</title>
+<style>
+:root{--bg:#f5f5f2;--card:#fff;--fg:#1a1a1a;--muted:#6b6b66;--line:#e4e4df;--accent:#1f7a5a;--accent-fg:#fff;--bad:#b3261e;--warn:#a15c00}
+@media (prefers-color-scheme:dark){:root{--bg:#121412;--card:#1c1f1c;--fg:#ececea;--muted:#9a9c97;--line:#2c302c;--accent:#4cc192;--accent-fg:#0b1a13;--bad:#ff8a80;--warn:#f0b35a}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:440px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:22px;margin:4px 0 2px;letter-spacing:-.01em}
+h1 span{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--fg);margin-right:8px;vertical-align:1px}
+.sub{color:var(--muted);margin:0 0 18px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.row{display:flex;align-items:center;gap:10px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.dot.ok{background:var(--accent)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
+.big{font-weight:600}
+.meta{color:var(--muted);font-size:13px;margin-top:6px}
+.stats{display:flex;gap:18px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.stats b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.stats small{color:var(--muted);font-size:12px}
+h2{font-size:15px;margin:0;flex:1}
+button{font:inherit;border:0;border-radius:10px;cursor:pointer}
+.link{background:none;color:var(--accent);padding:4px 2px;font-size:14px}
+.primary{width:100%;background:var(--accent);color:var(--accent-fg);padding:12px;font-weight:600;margin-top:12px}
+.primary:disabled{opacity:.5;cursor:default}
+.danger{background:none;color:var(--bad);font-size:14px;padding:8px 0}
+ul{list-style:none;margin:10px 0 0;padding:0}
+li button{width:100%;display:flex;align-items:center;gap:10px;background:none;color:var(--fg);padding:11px 6px;border-bottom:1px solid var(--line);border-radius:0;text-align:left}
+li:last-child button{border-bottom:0}
+li button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:8px}
+li button:disabled{color:var(--muted)}
+.name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tag{font-size:12px;color:var(--muted)}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:14px}
+.bars i{width:3px;background:var(--line);border-radius:1px}
+.bars i.on{background:var(--fg)}
+label{display:block;font-size:13px;color:var(--muted);margin:14px 0 6px}
+input{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
+input:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.pw{position:relative}.pw input{padding-right:64px}
+.pw button{position:absolute;right:6px;top:6px;padding:6px 8px;background:none;color:var(--muted);font-size:13px}
+.msg{margin-top:12px;font-size:14px;min-height:1em}
+.msg.bad{color:var(--bad)}.msg.ok{color:var(--accent)}
+.hidden{display:none}
+.empty{color:var(--muted);font-size:14px;padding:12px 2px}
+</style>
+</head>
+<body>
+<main>
+  <h1><span></span>PocketHole</h1>
+  <p class="sub">Ad-blocking Wi-Fi in your pocket</p>
+
+  <section class="card" aria-live="polite">
+    <div class="row"><div id="dot" class="dot"></div><div id="headline" class="big">Checking…</div></div>
+    <div id="detail" class="meta"></div>
+    <div id="stats" class="stats hidden">
+      <div><b id="q">0</b><small>DNS queries</small></div>
+      <div><b id="bl">0</b><small>blocked</small></div>
+      <div><b id="pct">0%</b><small>of lookups</small></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row"><h2 id="pickTitle">Choose the Wi-Fi to share</h2><button id="rescan" class="link">Scan</button></div>
+    <ul id="list"><li class="empty">Scanning…</li></ul>
+    <form id="form" class="hidden" autocomplete="off">
+      <div id="otherBox" class="hidden">
+        <label for="ssid">Network name</label>
+        <input id="ssid" maxlength="32" autocapitalize="none" spellcheck="false">
+      </div>
+      <div id="pwBox">
+        <label for="pw">Password for <span id="pwFor"></span></label>
+        <div class="pw"><input id="pw" type="password" maxlength="64" autocapitalize="none" spellcheck="false"><button type="button" id="show">Show</button></div>
+      </div>
+      <button id="go" class="primary" type="submit">Connect</button>
+      <div id="msg" class="msg" role="status"></div>
+    </form>
+  </section>
+
+  <button id="forget" class="danger hidden">Forget saved network</button>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let chosen = null;      // {ssid, secure} or {other:true}
+let watching = null;    // ssid we are waiting on after Connect
+
+function setMsg(text, kind) { const m = $('msg'); m.textContent = text || ''; m.className = 'msg ' + (kind || ''); }
+
+function bars(rssi) {
+  const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  const w = document.createElement('span'); w.className = 'bars';
+  for (let i = 1; i <= 4; i++) { const b = document.createElement('i'); b.style.height = (3 + i * 3) + 'px'; if (i <= n) b.className = 'on'; w.appendChild(b); }
+  return w;
+}
+
+function renderStatus(s) {
+  const dot = $('dot'), head = $('headline'), det = $('detail');
+  if (s.connected) {
+    dot.className = 'dot ok'; head.textContent = 'Blocking ads on “' + s.ssid + '”';
+    det.textContent = 'Uplink ' + s.ip + ' · signal ' + s.rssi + ' dBm';
+  } else if (s.attempt === 'pending') {
+    dot.className = 'dot warn'; head.textContent = 'Connecting to “' + s.attempt_ssid + '”…';
+    det.textContent = '';
+  } else if (s.configured) {
+    dot.className = 'dot bad'; head.textContent = 'Can’t reach “' + s.ssid + '”';
+    det.textContent = 'Still retrying. Pick a network below to switch.';
+  } else {
+    dot.className = 'dot'; head.textContent = 'Not set up yet';
+    det.textContent = 'Pick the Wi-Fi PocketHole should join. Your router settings stay unchanged.';
+  }
+  const showStats = s.queries > 0 && !s.captive;
+  $('stats').classList.toggle('hidden', !showStats);
+  $('q').textContent = s.queries.toLocaleString();
+  $('bl').textContent = s.blocked.toLocaleString();
+  $('pct').textContent = (s.queries ? Math.round(100 * s.blocked / s.queries) : 0) + '%';
+  $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
+  $('forget').classList.toggle('hidden', !s.configured);
+
+  if (watching && s.attempt_ssid === watching) {
+    if (s.attempt === 'ok' && s.connected) {
+      setMsg('Connected. Ads are now blocked for every device on this network.', 'ok');
+      $('go').disabled = false; watching = null;
+    } else if (s.attempt === 'failed') {
+      setMsg(s.error || 'Could not connect.', 'bad');
+      $('go').disabled = false; watching = null;
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/api/status', {cache: 'no-store'});
+    renderStatus(await r.json());
+  } catch (e) {
+    if (watching) setMsg('Reconnecting to PocketHole… your phone may drop off for a moment.');
+  }
+  setTimeout(poll, watching ? 1000 : 4000);
+}
+
+function choose(net, btn) {
+  chosen = net;
+  document.querySelectorAll('#list button').forEach(b => b.setAttribute('aria-pressed', b === btn));
+  $('form').classList.remove('hidden');
+  $('otherBox').classList.toggle('hidden', !net.other);
+  $('pwBox').classList.toggle('hidden', !net.other && !net.secure);
+  $('pwFor').textContent = net.other ? 'this network' : net.ssid;
+  $('pw').value = ''; setMsg('');
+  (net.other ? $('ssid') : net.secure ? $('pw') : $('go')).focus();
+}
+
+function addRow(list, label, tag, onClick, opts) {
+  const li = document.createElement('li'), b = document.createElement('button');
+  b.type = 'button';
+  const name = document.createElement('span'); name.className = 'name'; name.textContent = label;
+  b.appendChild(name);
+  if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag; b.appendChild(t); }
+  if (opts && opts.rssi !== undefined) b.appendChild(bars(opts.rssi));
+  if (opts && opts.disabled) b.disabled = true; else b.onclick = () => onClick(b);
+  li.appendChild(b); list.appendChild(li);
+}
+
+async function scan() {
+  const list = $('list'); $('rescan').disabled = true;
+  list.innerHTML = '<li class="empty">Scanning…</li>';
+  try {
+    const r = await fetch('/api/scan', {cache: 'no-store'});
+    const j = await r.json();
+    list.innerHTML = '';
+    if (!j.ok) throw new Error(j.error);
+    if (!j.networks.length) list.innerHTML = '<li class="empty">No networks found.</li>';
+    for (const n of j.networks) {
+      if (n.enterprise) addRow(list, n.ssid, 'enterprise · not supported', null, {rssi: n.rssi, disabled: true});
+      else addRow(list, n.ssid, n.secure ? '🔒' : 'open', b => choose(n, b), {rssi: n.rssi});
+    }
+  } catch (e) {
+    list.innerHTML = '<li class="empty">Scan failed. Tap Scan to try again.</li>';
+  }
+  addRow(list, 'Other network…', '', b => choose({other: true}, b));
+  $('rescan').disabled = false;
+}
+
+$('form').onsubmit = async ev => {
+  ev.preventDefault();
+  const ssid = chosen.other ? $('ssid').value : chosen.ssid;
+  const pw = $('pw').value;
+  if (!ssid) { setMsg('Enter the network name.', 'bad'); return; }
+  if (pw && pw.length < 8) { setMsg('Wi-Fi passwords are at least 8 characters.', 'bad'); return; }
+  $('go').disabled = true; setMsg('Connecting… this takes up to 30 seconds.');
+  try {
+    const r = await fetch('/api/connect', {method: 'POST', body: new URLSearchParams({ssid, password: pw})});
+    const j = await r.json();
+    if (!j.ok) { setMsg(j.error, 'bad'); $('go').disabled = false; return; }
+    watching = ssid;
+  } catch (e) { setMsg('Could not reach PocketHole.', 'bad'); $('go').disabled = false; }
+};
+
+$('show').onclick = () => { const p = $('pw'); const t = p.type === 'password'; p.type = t ? 'text' : 'password'; $('show').textContent = t ? 'Hide' : 'Show'; };
+$('rescan').onclick = scan;
+$('forget').onclick = async () => {
+  if (!confirm('Forget the saved network? PocketHole will restart in setup mode.')) return;
+  try { await fetch('/api/forget', {method: 'POST'}); } catch (e) {}
+  $('headline').textContent = 'Restarting…'; $('detail').textContent = 'Rejoin the PocketHole Wi-Fi in a few seconds.';
+};
+
+poll(); scan();
+</script>
+</body>
+</html>

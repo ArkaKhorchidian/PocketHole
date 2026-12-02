@@ -102,36 +102,47 @@ static size_t write_response_head(const uint8_t *query, const dns_query_t *q,
     return q->question_end;
 }
 
-size_t dns_build_sinkhole_response(const uint8_t *query, const dns_query_t *q,
-                                   uint32_t ttl, uint8_t *out, size_t out_sz)
+// Append one answer RR (name = pointer to the question) if the query's type
+// matches `rtype`; otherwise leave a NODATA response.
+static size_t build_answer(const uint8_t *query, const dns_query_t *q, uint16_t rtype,
+                           const uint8_t *rdata, uint16_t rdlen, uint32_t ttl,
+                           uint8_t *out, size_t out_sz)
 {
     size_t pos = write_response_head(query, q, 0, out, out_sz);
     if (pos == 0) {
         return 0;
     }
-
-    uint16_t rdlen;
-    if (q->qclass == DNS_CLASS_IN && q->qtype == DNS_TYPE_A) {
-        rdlen = 4;
-    } else if (q->qclass == DNS_CLASS_IN && q->qtype == DNS_TYPE_AAAA) {
-        rdlen = 16;
-    } else {
+    if (q->qclass != DNS_CLASS_IN || q->qtype != rtype) {
         return pos;  // NODATA
     }
-
     size_t rr_len = 2 + 2 + 2 + 4 + 2 + rdlen;
     if (pos + rr_len > out_sz) {
         return 0;
     }
     uint8_t *rr = out + pos;
     wr16(rr, 0xC000 | DNS_HEADER_LEN);  // name: pointer to the question
-    wr16(rr + 2, q->qtype);
+    wr16(rr + 2, rtype);
     wr16(rr + 4, DNS_CLASS_IN);
     wr32(rr + 6, ttl);
     wr16(rr + 10, rdlen);
-    memset(rr + 12, 0, rdlen);          // 0.0.0.0 or ::
+    memcpy(rr + 12, rdata, rdlen);
     wr16(out + 6, 1);                   // ANCOUNT
     return pos + rr_len;
+}
+
+size_t dns_build_sinkhole_response(const uint8_t *query, const dns_query_t *q,
+                                   uint32_t ttl, uint8_t *out, size_t out_sz)
+{
+    static const uint8_t zeros[16] = {0};
+    uint16_t rtype = q->qtype == DNS_TYPE_AAAA ? DNS_TYPE_AAAA : DNS_TYPE_A;
+    return build_answer(query, q, rtype, zeros, rtype == DNS_TYPE_AAAA ? 16 : 4,
+                        ttl, out, out_sz);
+}
+
+size_t dns_build_captive_response(const uint8_t *query, const dns_query_t *q,
+                                  const uint8_t ipv4[4], uint8_t *out, size_t out_sz)
+{
+    return build_answer(query, q, DNS_TYPE_A, ipv4, 4, 0, out, out_sz);
 }
 
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,

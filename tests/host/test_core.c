@@ -8,6 +8,7 @@
 #include "default_blocklist.h"
 #include "dns_msg.h"
 #include "hashset.h"
+#include "webutil.h"
 
 static int failures;
 #define CHECK(cond)                                                     \
@@ -153,12 +154,69 @@ static void test_sinkhole(void)
     CHECK(r == q.question_end && (out[3] & 0x0F) == 2);
 }
 
+static void test_captive(void)
+{
+    uint8_t buf[512], out[512];
+    dns_query_t q;
+    const uint8_t ip[4] = {192, 168, 44, 1};
+
+    size_t n = make_query(buf, 7, "captive.apple.com", DNS_TYPE_A, 1);
+    CHECK(dns_parse_query(buf, n, &q) == DNS_PARSE_OK);
+    size_t r = dns_build_captive_response(buf, &q, ip, out, sizeof(out));
+    CHECK(r == q.question_end + 16);
+    CHECK(out[7] == 1);
+    const uint8_t *rr = out + q.question_end;
+    CHECK(rr[3] == DNS_TYPE_A);
+    CHECK(rr[6] == 0 && rr[7] == 0 && rr[8] == 0 && rr[9] == 0);  // TTL 0
+    CHECK(memcmp(rr + 12, ip, 4) == 0);
+
+    n = make_query(buf, 7, "captive.apple.com", DNS_TYPE_AAAA, 0);
+    CHECK(dns_parse_query(buf, n, &q) == DNS_PARSE_OK);
+    r = dns_build_captive_response(buf, &q, ip, out, sizeof(out));
+    CHECK(r == q.question_end && out[7] == 0);  // NODATA, no IPv6
+}
+
+static void test_form(void)
+{
+    char v[33];
+    CHECK(form_get_field("ssid=Home+WiFi&password=p%40ss%26word", "ssid", v, sizeof(v)));
+    CHECK(strcmp(v, "Home WiFi") == 0);
+    CHECK(form_get_field("ssid=Home+WiFi&password=p%40ss%26word", "password", v, sizeof(v)));
+    CHECK(strcmp(v, "p@ss&word") == 0);
+    CHECK(form_get_field("xssid=a&ssid=b", "ssid", v, sizeof(v)) && strcmp(v, "b") == 0);
+    CHECK(form_get_field("ssid=&password=x", "ssid", v, sizeof(v)) && v[0] == '\0');
+    CHECK(form_get_field("password", "password", v, sizeof(v)) && v[0] == '\0');
+    CHECK(!form_get_field("a=1", "ssid", v, sizeof(v)));
+    CHECK(!form_get_field("ssid=%4", "ssid", v, sizeof(v)));     // truncated escape
+    CHECK(!form_get_field("ssid=%zz", "ssid", v, sizeof(v)));    // bad hex
+    CHECK(!form_get_field("ssid=a%00b", "ssid", v, sizeof(v)));  // embedded NUL
+    CHECK(form_get_field("ssid=%C3%A9", "ssid", v, sizeof(v)) && strcmp(v, "\xc3\xa9") == 0);
+    char small[4];
+    CHECK(!form_get_field("ssid=abcd", "ssid", small, sizeof(small)));
+    CHECK(form_get_field("ssid=abc", "ssid", small, sizeof(small)));
+}
+
+static void test_json_escape(void)
+{
+    char out[64];
+    const char in[] = "a\"b\\c\n\x01" "d";
+    CHECK(json_escape(in, strlen(in), out, sizeof(out)));
+    CHECK(strcmp(out, "a\\\"b\\\\c\\n\\u0001d") == 0);
+    char tiny[4];
+    CHECK(!json_escape("\"\"", 2, tiny, sizeof(tiny)));
+    CHECK(strlen(tiny) < sizeof(tiny));
+    CHECK(json_escape("ok", 2, tiny, sizeof(tiny)) && strcmp(tiny, "ok") == 0);
+}
+
 int main(void)
 {
     test_hashset();
     test_default_list();
     test_parse();
     test_sinkhole();
+    test_captive();
+    test_form();
+    test_json_escape();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

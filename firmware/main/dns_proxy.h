@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "hashset.h"
@@ -8,11 +9,19 @@ typedef struct {
     uint32_t queries;
     uint32_t blocked;
     uint32_t forwarded;
+    uint32_t captive;      // answered with the portal address
     uint32_t upstream_timeouts;
     uint32_t dropped;      // malformed or table full
 } dns_proxy_stats_t;
 
-// Start the UDP/53 proxy task. `blocklist` and `allowlist` must stay valid.
-esp_err_t dns_proxy_start(const hashset_t *blocklist, const hashset_t *allowlist);
+typedef struct {
+    const hashset_t *blocklist;  // must stay valid
+    const hashset_t *allowlist;  // must stay valid
+    // While this returns true every A query is answered with portal_ip.
+    bool (*captive_active)(void);
+    uint32_t portal_ip;          // network byte order
+} dns_proxy_config_t;
+
+esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg);
 
 void dns_proxy_get_stats(dns_proxy_stats_t *out);

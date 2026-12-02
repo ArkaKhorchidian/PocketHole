@@ -4,8 +4,8 @@ menu "PocketHole"
         string "Upstream Wi-Fi SSID"
         default ""
         help
-            Network PocketHole joins as a station. Temporary: the captive
-            setup portal (milestone 2) will store this in NVS instead.
+            Development fallback, used only when no network has been saved
+            from the setup portal. Leave empty for real devices.
 
     config POCKETHOLE_UPSTREAM_PASS
         string "Upstream Wi-Fi password"

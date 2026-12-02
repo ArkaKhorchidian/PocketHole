@@ -2,7 +2,11 @@
 //
 // Milestone 1: AP+STA bridge with NAPT, DHCP hands out the ESP32 as DNS,
 // and a DNS proxy that sinkholes domains on a built-in blocklist.
+// Milestone 2: captive setup portal; upstream credentials live in NVS.
 
+#include <string.h>
+
+#include "creds_store.h"
 #include "default_blocklist.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -12,6 +16,8 @@
 #include "freertos/task.h"
 #include "hashset.h"
 #include "nvs_flash.h"
+#include "portal.h"
+#include "sdkconfig.h"
 #include "wifi_bridge.h"
 
 static const char *TAG = "pockethole";
@@ -36,11 +42,14 @@ static void stats_task(void *arg)
         dns_proxy_stats_t st;
         dns_proxy_get_stats(&st);
         unsigned pct = st.queries ? (unsigned)(100ULL * st.blocked / st.queries) : 0;
-        ESP_LOGI(TAG, "uplink=%s queries=%lu blocked=%lu (%u%%) fwd=%lu timeouts=%lu dropped=%lu heap=%lu",
+        ESP_LOGI(TAG, "uplink=%s%s queries=%lu blocked=%lu (%u%%) fwd=%lu captive=%lu "
+                      "timeouts=%lu dropped=%lu heap=%lu",
                  wifi_bridge_uplink_ready() ? "up" : "down",
+                 wifi_bridge_captive_active() ? " [portal]" : "",
                  (unsigned long)st.queries, (unsigned long)st.blocked, pct,
-                 (unsigned long)st.forwarded, (unsigned long)st.upstream_timeouts,
-                 (unsigned long)st.dropped, (unsigned long)esp_get_free_heap_size());
+                 (unsigned long)st.forwarded, (unsigned long)st.captive,
+                 (unsigned long)st.upstream_timeouts, (unsigned long)st.dropped,
+                 (unsigned long)esp_get_free_heap_size());
     }
 }
 
@@ -57,7 +66,28 @@ void app_main(void)
     }
     hashset_init_sorted(&s_allowlist, NULL, 0);  // user allow-list comes with the web UI
 
-    ESP_ERROR_CHECK(wifi_bridge_start());
-    ESP_ERROR_CHECK(dns_proxy_start(&s_blocklist, &s_allowlist));
+    // Saved network from the portal wins; the menuconfig value is a dev fallback.
+    static char ssid[CREDS_SSID_MAX + 1], pass[CREDS_PASS_MAX + 1];
+    if (creds_load(ssid, pass)) {
+        ESP_LOGI(TAG, "using saved network '%s'", ssid);
+    } else if (strlen(CONFIG_POCKETHOLE_UPSTREAM_SSID) > 0) {
+        strlcpy(ssid, CONFIG_POCKETHOLE_UPSTREAM_SSID, sizeof(ssid));
+        strlcpy(pass, CONFIG_POCKETHOLE_UPSTREAM_PASS, sizeof(pass));
+        ESP_LOGI(TAG, "using menuconfig network '%s'", ssid);
+    } else {
+        ssid[0] = pass[0] = '\0';
+        ESP_LOGI(TAG, "no upstream network: starting in setup mode");
+    }
+
+    ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
+
+    const dns_proxy_config_t dns_cfg = {
+        .blocklist = &s_blocklist,
+        .allowlist = &s_allowlist,
+        .captive_active = wifi_bridge_captive_active,
+        .portal_ip = wifi_bridge_ap_ip(),
+    };
+    ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
+    ESP_ERROR_CHECK(portal_start());
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
 }
