@@ -45,7 +45,8 @@ static dns_proxy_config_t s_cfg;
 // Allow-list and device stats are changed/read from other tasks (portal,
 // display) while the DNS task uses them.
 static const hashset_t *s_allow;
-static SemaphoreHandle_t s_allow_mux;
+static const hashset_t *s_block;
+static SemaphoreHandle_t s_lists_mux;
 static devstats_t *s_devstats;
 static SemaphoreHandle_t s_dev_mux;
 static dns_proxy_stats_t s_stats;
@@ -169,16 +170,19 @@ static verdict_t classify(const char *name)
     if (s_cfg.canary && hashset_matches(s_cfg.canary, name)) {
         return VERDICT_NXDOMAIN;
     }
-    xSemaphoreTake(s_allow_mux, portMAX_DELAY);
+    // Both lists can be swapped at runtime (dashboard edits, cloud updates);
+    // the lock keeps the old ones alive until this lookup is done.
+    xSemaphoreTake(s_lists_mux, portMAX_DELAY);
     bool allowed = s_allow && hashset_matches(s_allow, name);
-    xSemaphoreGive(s_allow_mux);
+    bool listed = !allowed && s_block && hashset_matches(s_block, name);
+    xSemaphoreGive(s_lists_mux);
     if (allowed) {
         return VERDICT_ALLOWED;
     }
     if (s_cfg.doh_names && hashset_matches(s_cfg.doh_names, name)) {
         return VERDICT_BLOCK_DOH;
     }
-    return hashset_matches(s_cfg.blocklist, name) ? VERDICT_BLOCK : VERDICT_FORWARD;
+    return listed ? VERDICT_BLOCK : VERDICT_FORWARD;
 }
 
 static void account(uint32_t ip, const char *blocked_name)
@@ -191,12 +195,21 @@ static void account(uint32_t ip, const char *blocked_name)
     xSemaphoreGive(s_dev_mux);
 }
 
+const hashset_t *dns_proxy_set_blocklist(const hashset_t *block)
+{
+    xSemaphoreTake(s_lists_mux, portMAX_DELAY);
+    const hashset_t *old = s_block;
+    s_block = block;
+    xSemaphoreGive(s_lists_mux);
+    return old;
+}
+
 const hashset_t *dns_proxy_set_allowlist(const hashset_t *allow)
 {
-    xSemaphoreTake(s_allow_mux, portMAX_DELAY);
+    xSemaphoreTake(s_lists_mux, portMAX_DELAY);
     const hashset_t *old = s_allow;
     s_allow = allow;
-    xSemaphoreGive(s_allow_mux);
+    xSemaphoreGive(s_lists_mux);
     return old;
 }
 
@@ -383,7 +396,7 @@ static void dns_task(void *arg)
         return;
     }
     ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
-             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)s_cfg.blocklist->count,
+             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)(s_block ? s_block->count : 0),
              (unsigned)(s_allow ? s_allow->count : 0));
 
     int maxfd = (srv > up ? srv : up) + 1;
@@ -416,9 +429,10 @@ static void dns_task(void *arg)
 esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg)
 {
     s_cfg = *cfg;
-    s_allow_mux = xSemaphoreCreateMutex();
+    s_lists_mux = xSemaphoreCreateMutex();
     s_dev_mux = xSemaphoreCreateMutex();
     s_allow = cfg->allowlist;
+    s_block = cfg->blocklist;
     // ~11 KB: keep it out of internal RAM.
     s_devstats = heap_caps_malloc(sizeof(devstats_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_devstats) {

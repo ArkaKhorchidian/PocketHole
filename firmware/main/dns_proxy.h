@@ -21,7 +21,7 @@ typedef struct {
 } dns_proxy_stats_t;
 
 typedef struct {
-    const hashset_t *blocklist;  // must stay valid
+    const hashset_t *blocklist;  // initial blocklist; see dns_proxy_set_blocklist()
     const hashset_t *allowlist;  // initial allow-list; see dns_proxy_set_allowlist()
     const hashset_t *canary;     // NXDOMAIN answers; may be NULL
     const hashset_t *doh_names;  // DoH hostnames to sinkhole; may be NULL
@@ -39,6 +39,10 @@ void dns_proxy_get_stats(dns_proxy_stats_t *out);
 // Swap in a new allow-list (takes effect on the next query). Returns the
 // previous one, which the caller may free once this returns.
 const hashset_t *dns_proxy_set_allowlist(const hashset_t *allow);
+
+// Swap in a new blocklist (cloud update); returns the previous one, which
+// is no longer in use once this returns.
+const hashset_t *dns_proxy_set_blocklist(const hashset_t *block);
 
 // Copy of the per-device statistics.
 void dns_proxy_devstats_snapshot(devstats_t *out);

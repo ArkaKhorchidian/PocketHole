@@ -9,6 +9,7 @@
 #include "bypass_guard.h"
 #include "classifier.h"
 #include "controls.h"
+#include "updater.h"
 #include "devstats.h"
 #include "esp_heap_caps.h"
 #include "creds_store.h"
@@ -26,7 +27,7 @@ static const char *TAG = "portal";
 
 #define SCAN_MAX      20
 #define FORM_MAX      256
-#define STATUS_JSON_MAX 1536  // worst case: 2 fully-escaped SSIDs + error + stats
+#define STATUS_JSON_MAX 2048  // worst case: 2 fully-escaped SSIDs + error + stats
 #define SSID_JSON_MAX (CREDS_SSID_MAX * 6 + 1)  // worst case: every byte \uXXXX
 
 extern const char portal_html_start[] asm("_binary_portal_html_start");
@@ -87,6 +88,10 @@ static esp_err_t handle_status(httpd_req_t *req)
     bypass_guard_get_stats(&bs);
     classifier_info_t ai;
     classifier_get_info(&ai);
+    updater_status_t up;
+    updater_get_status(&up);
+    char up_result[sizeof(up.result) * 2];
+    json_escape(up.result, strlen(up.result), up_result, sizeof(up_result));
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -108,7 +113,10 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"bypass\":{\"redirected\":%lu,\"dot\":%lu,\"doh_ip\":%lu,"
              "\"doh_name\":%lu,\"canary\":%lu},"
              "\"ai\":{\"ready\":%s,\"blocked\":%lu,\"flagged\":%lu,\"scored\":%lu,"
-             "\"us\":%lu},\"paused_s\":%lu,\"clients\":%d}",
+             "\"us\":%lu},\"paused_s\":%lu,\"clients\":%d,"
+             "\"update\":{\"enabled\":%s,\"checking\":%s,\"ago\":%ld,\"result\":\"%s\","
+             "\"fw\":\"%s\",\"fw_avail\":\"%s\",\"list\":%lu,\"list_avail\":%lu,"
+             "\"model\":%lu,\"model_avail\":%lu}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -122,7 +130,12 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned long)ds.canary,
              ai.ready ? "true" : "false", (unsigned long)ds.ai_blocked,
              (unsigned long)ds.ai_flagged, (unsigned long)ai.scored, (unsigned long)ai.last_us,
-             (unsigned long)controls_pause_remaining_s(), st.clients);
+             (unsigned long)controls_pause_remaining_s(), st.clients,
+             up.enabled ? "true" : "false", up.checking ? "true" : "false",
+             up.last_check_s ? (long)(esp_timer_get_time() / 1000000 - up.last_check_s) : -1L,
+             up_result, up.fw_running, up.fw_available, (unsigned long)bl.serial,
+             (unsigned long)up.list_available, (unsigned long)ai.serial,
+             (unsigned long)up.model_available);
     esp_err_t r = send_json(req, body);
     free(body);
     return r;
@@ -477,6 +490,12 @@ static esp_err_t handle_allow_post(httpd_req_t *req)
     return send_result(req, err == ESP_OK, err == ESP_OK ? NULL : "Couldn't save");
 }
 
+static esp_err_t handle_update(httpd_req_t *req)
+{
+    updater_check_now();
+    return send_result(req, true, NULL);
+}
+
 // POST minutes=N (0 resumes)
 static esp_err_t handle_pause(httpd_req_t *req)
 {
@@ -563,6 +582,7 @@ esp_err_t portal_start(void)
         {.uri = "/api/allow", .method = HTTP_POST, .handler = handle_allow_post},
         {.uri = "/api/pause", .method = HTTP_POST, .handler = handle_pause},
         {.uri = "/api/device", .method = HTTP_POST, .handler = handle_device_name},
+        {.uri = "/api/update", .method = HTTP_POST, .handler = handle_update},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(server, &routes[i]);

@@ -23,3 +23,6 @@ tests/ui/out/
 tools/ml/.venv/
 tools/ml/out/
 __pycache__/
+
+# Update signing key (keep a backup somewhere safe; never commit)
+tools/keys/

@@ -14,7 +14,9 @@
 #include "default_blocklist.h"
 #include "devstats.h"
 #include "mlfeat.h"
+#include "manifest.h"
 #include "mlfile.h"
+#include "sigverify.h"
 #include "dns_msg.h"
 #include "hashset.h"
 #include "webutil.h"
@@ -735,6 +737,106 @@ static void test_devstats(void)
     CHECK(strlen(devstats_find(&s, phone)->top[0].name) == DEVSTATS_NAME_LEN - 1);
 }
 
+static void test_manifest_parse(void)
+{
+    const char *good =
+        "pockethole-manifest 1\n"
+        "seq 42\n"
+        "issued 1796200000\n"
+        "future-thing whatever\n"
+        "blocklist 2026120201 1197472 "
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff "
+        "https://example.com/blocklist-2026120201.bin\r\n"
+        "firmware 0.8.0 1490000 "
+        "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100 "
+        "https://example.com/firmware-0.8.0.bin\n";
+    manifest_t m;
+    CHECK(manifest_parse(good, strlen(good), &m));
+    CHECK(m.seq == 42 && m.issued == 1796200000u);
+    CHECK(m.blocklist.present && m.blocklist.serial == 2026120201u && m.blocklist.size == 1197472);
+    CHECK(m.blocklist.sha256[0] == 0x00 && m.blocklist.sha256[31] == 0xff);
+    CHECK(strcmp(m.blocklist.url, "https://example.com/blocklist-2026120201.bin") == 0);
+    CHECK(!m.model.present);
+    CHECK(m.firmware.present && strcmp(m.firmware.version, "0.8.0") == 0);
+
+    const char *bad[] = {
+        "pockethole-manifest 2\nseq 1\n",                       // unknown format
+        "pockethole-manifest 1\n",                              // no seq
+        "pockethole-manifest 1\nseq -1\n",
+        "pockethole-manifest 1\nseq 1\nblocklist 1 10 abc https://x\n",            // short sha
+        "pockethole-manifest 1\nseq 1\nmodel x 10 "
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff https://x\n",  // serial
+        "pockethole-manifest 1\nseq 1\nmodel 1 0 "
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff https://x\n",  // size 0
+        "pockethole-manifest 1\nseq 1\nmodel 1 10 "
+        "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff https://x extra\n",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(!manifest_parse(bad[i], strlen(bad[i]), &m));
+    }
+
+    CHECK(manifest_version_compare("0.10.1", "0.9.7") > 0);
+    CHECK(manifest_version_compare("v0.8.0", "0.8.0") == 0);
+    CHECK(manifest_version_compare("0.8", "0.8.1") < 0);
+    CHECK(manifest_version_compare("1.0.0", "0.99.99") > 0);
+}
+
+static uint8_t *read_file(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *buf = malloc((size_t)n + 1);
+    *len = fread(buf, 1, (size_t)n, f);
+    buf[*len] = 0;
+    fclose(f);
+    return buf;
+}
+
+// Manifest signed by tools/publish/make_manifest.py; verified with mbedTLS
+// exactly as on the device.
+static void test_signed_manifest(const char *dir)
+{
+    char path[256];
+    size_t flen, plen, mlen, slen;
+    uint8_t sig[80];
+    snprintf(path, sizeof(path), "%s/manifest.txt", dir);
+    uint8_t *msg = read_file(path, &flen);
+    snprintf(path, sizeof(path), "%s/test_pub.pem", dir);
+    uint8_t *pub = read_file(path, &plen);
+    CHECK(msg && pub);
+    if (!msg || !pub) return;
+
+    CHECK(manifest_split_signature((const char *)msg, flen, &mlen, sig, sizeof(sig), &slen));
+    CHECK(slen >= 64 && slen <= 72 && mlen < flen);
+    CHECK(sig_verify_p256((const char *)pub, msg, mlen, sig, slen));
+    manifest_t m;
+    CHECK(manifest_parse((const char *)msg, mlen, &m));
+    CHECK(m.seq == 7 && m.blocklist.serial == 2026120201u && m.model.present && !m.firmware.present);
+
+    msg[mlen - 2] ^= 1;  // any change to the text breaks the signature
+    CHECK(!sig_verify_p256((const char *)pub, msg, mlen, sig, slen));
+    msg[mlen - 2] ^= 1;
+    sig[slen / 2] ^= 1;
+    CHECK(!sig_verify_p256((const char *)pub, msg, mlen, sig, slen));
+    sig[slen / 2] ^= 1;
+    const char *other =
+        "-----BEGIN PUBLIC KEY-----\n"
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEXR2k6vdEQ2lPvVjQi6bt0qG3n8pq\n"
+        "1j1mK2m4xS2y1n7qyxYV7dZ0m9y5pQ5S4ZfS0kGkGQqVwJr6b4dV6ShPnA==\n"
+        "-----END PUBLIC KEY-----\n";
+    CHECK(!sig_verify_p256(other, msg, mlen, sig, slen));  // wrong / garbage key
+    // No / broken signature line.
+    const char *unsigned_m = "pockethole-manifest 1\nseq 1\n";
+    CHECK(!manifest_split_signature(unsigned_m, strlen(unsigned_m), &mlen, sig, sizeof(sig), &slen));
+    const char *bad_hex = "pockethole-manifest 1\nseq 1\nsig 30zz\n";
+    CHECK(!manifest_split_signature(bad_hex, strlen(bad_hex), &mlen, sig, sizeof(sig), &slen));
+    free(msg);
+    free(pub);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -751,6 +853,7 @@ int main(int argc, char **argv)
     test_mlfile();
     test_devstats();
     test_domain_normalize();
+    test_manifest_parse();
     if (argc > 1) {
         test_built_image(argv[1]);
     }
@@ -759,6 +862,9 @@ int main(int argc, char **argv)
     }
     if (argc > 3) {
         test_real_model(argv[3]);
+    }
+    if (argc > 4) {
+        test_signed_manifest(argv[4]);
     }
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

@@ -1,0 +1,145 @@
+# Publishes PocketHole's cloud updates to the rolling "updates" release:
+#   blocklist-<serial>.bin   rebuilt daily from the public lists
+#   model-<serial>.bin       retrained weekly (Sundays) or on request
+#   firmware-<version>.bin   built when firmware/CMakeLists.txt PROJECT_VER changes
+#   manifest.txt             what devices should run, signed with PH_SIGNING_KEY
+#
+# Devices fetch .../releases/download/updates/manifest.txt, verify the
+# signature against the public key built into the firmware, and download
+# whatever is newer. Nothing is ever sent back.
+#
+# Setup: add the private key from tools/publish/keygen.py as the repository
+# secret PH_SIGNING_KEY (gh secret set PH_SIGNING_KEY < tools/keys/update_signing_key.pem).
+
+name: Publish updates
+
+on:
+  schedule:
+    - cron: "17 5 * * *"  # daily, 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      retrain:
+        description: "Retrain the AI model"
+        type: boolean
+        default: false
+      firmware:
+        description: "Rebuild and publish firmware even if the version is unchanged"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-updates
+  cancel-in-progress: false
+
+env:
+  TAG: updates
+  BASE_URL: https://github.com/${{ github.repository }}/releases/download/updates
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Check signing key
+        env:
+          PH_SIGNING_KEY: ${{ secrets.PH_SIGNING_KEY }}
+        run: |
+          if [ -z "$PH_SIGNING_KEY" ]; then
+            echo "::error::Repository secret PH_SIGNING_KEY is not set (see tools/publish/keygen.py)"
+            exit 1
+          fi
+
+      - name: Ensure the release exists and fetch the current manifest
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" \
+            --title "PocketHole updates" --prerelease \
+            --notes "Rolling update channel for PocketHole devices. Managed by .github/workflows/updates.yml; files here are replaced automatically."
+          mkdir -p prev
+          gh release download "$TAG" -p manifest.txt -D prev 2>/dev/null || echo "no previous manifest"
+
+      - name: Decide what to build
+        id: plan
+        run: |
+          fw_version=$(sed -n 's/^set(PROJECT_VER "\(.*\)")/\1/p' firmware/CMakeLists.txt)
+          prev_fw=$(awk '$1=="firmware"{print $2}' prev/manifest.txt 2>/dev/null || true)
+          build_fw=false
+          if [ "$fw_version" != "$prev_fw" ] || [ "${{ inputs.firmware }}" = "true" ]; then build_fw=true; fi
+          retrain=false
+          if [ "${{ inputs.retrain }}" = "true" ] || { [ "${{ github.event_name }}" = "schedule" ] && [ "$(date -u +%u)" = "7" ]; }; then retrain=true; fi
+          echo "fw_version=$fw_version" >> "$GITHUB_OUTPUT"
+          echo "build_fw=$build_fw" >> "$GITHUB_OUTPUT"
+          echo "retrain=$retrain" >> "$GITHUB_OUTPUT"
+          echo "firmware $fw_version (published: ${prev_fw:-none}) -> build: $build_fw; retrain model: $retrain"
+
+      - name: Install Python tools
+        run: |
+          pip install -r tools/publish/requirements.txt
+          if [ "${{ steps.plan.outputs.retrain }}" = "true" ]; then pip install -r tools/ml/requirements.txt; fi
+
+      - name: Build blocklist
+        run: python tools/build_blocklist.py
+
+      - name: Retrain model
+        if: steps.plan.outputs.retrain == 'true'
+        run: python tools/ml/train.py
+
+      - name: Build firmware
+        if: steps.plan.outputs.build_fw == 'true'
+        run: |
+          docker run --rm -v "$PWD:/project" -w /project/firmware espressif/idf:v5.5.6 idf.py build
+          ls -la firmware/build/pockethole.bin
+
+      - name: Sign manifest
+        env:
+          PH_SIGNING_KEY: ${{ secrets.PH_SIGNING_KEY }}
+        run: |
+          args=(--base-url "$BASE_URL" --out dist --prev prev/manifest.txt
+                --blocklist firmware/blocklist/blocklist.bin --model firmware/model/model.bin)
+          if [ "${{ steps.plan.outputs.build_fw }}" = "true" ]; then
+            args+=(--firmware firmware/build/pockethole.bin --firmware-version "${{ steps.plan.outputs.fw_version }}")
+          fi
+          python tools/publish/make_manifest.py "${args[@]}"
+
+      - name: Upload (artifacts first, manifest last)
+        run: |
+          shopt -s nullglob
+          for f in dist/*.bin; do
+            name=$(basename "$f")
+            # Versioned names never change content; skip ones already published.
+            if gh release view "$TAG" --json assets -q '.assets[].name' | grep -qx "$name"; then
+              echo "already published: $name"
+            else
+              gh release upload "$TAG" "$f"
+            fi
+          done
+          gh release upload "$TAG" dist/manifest.txt --clobber
+
+      - name: Prune files no manifest references
+        run: |
+          keep=$(cat dist/manifest.txt prev/manifest.txt 2>/dev/null | awk 'NF>=5{n=split($5,p,"/"); print p[n]}' | sort -u)
+          for name in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+            case "$name" in manifest.txt) continue ;; esac
+            if ! printf '%s\n' "$keep" | grep -qx "$name"; then
+              echo "removing $name"
+              gh release delete-asset "$TAG" "$name" --yes
+            fi
+          done
+
+      - name: Summary
+        run: |
+          {
+            echo "### Published manifest"
+            echo '```'
+            grep -v '^sig ' dist/manifest.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -27,6 +27,7 @@ typedef struct {
     float block_p;
     uint32_t guard_sites;
     uint32_t built_at;
+    uint32_t serial;        // model image serial (update ordering)
     float test_recall;      // from training: flag-threshold recall on unseen sites
     float test_fpr;
     uint32_t model_bytes;
@@ -50,6 +51,10 @@ bool classifier_ready(void);
 classifier_verdict_t classifier_check(const char *name, float *prob);
 
 void classifier_get_info(classifier_info_t *out);
+
+// Stop scoring before the model partition is rewritten (by the updater; the
+// device reboots afterwards). Waits for an inference in progress to finish.
+void classifier_suspend(void);
 
 #ifdef __cplusplus
 }

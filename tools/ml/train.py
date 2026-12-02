@@ -294,7 +294,8 @@ def main():
     ap.add_argument("--guard", type=int, default=50000, help="never score names under the top-N Tranco sites")
     ap.add_argument("--negatives", type=int, default=1_000_000, help="cap on clean names used")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--serial", type=int, default=0)
+    ap.add_argument("--serial", type=int, default=int(time.strftime("%Y%m%d%H", time.gmtime())),
+                    help="update ordering; default: build time as YYYYMMDDHH (UTC)")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     random.seed(a.seed)

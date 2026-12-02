@@ -253,7 +253,8 @@ def main(argv=None):
     ap.add_argument("--allow", action="append", type=Path, help=f"allow-list file (repeatable); default: {DEFAULT_ALLOW.relative_to(REPO)}")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--txt", type=Path, help="also write the final domain list here (for review)")
-    ap.add_argument("--serial", type=int, default=0)
+    ap.add_argument("--serial", type=int, default=int(time.strftime("%Y%m%d%H", time.gmtime())),
+                    help="update ordering; default: build time as YYYYMMDDHH (UTC)")
     ap.add_argument("--capacity", type=int, default=CAPACITY, help="max hashes (default: fits the partition)")
     ap.add_argument("--truncate", action="store_true", help="drop entries from the last sources instead of failing when over capacity")
     ap.add_argument("--empty", action="store_true", help="write a header-only image")

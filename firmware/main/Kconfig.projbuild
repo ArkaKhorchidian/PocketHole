@@ -80,6 +80,38 @@ menu "PocketHole"
             bool "Off"
     endchoice
 
+    menu "Cloud updates"
+
+        config POCKETHOLE_UPDATE_ENABLE
+            bool "Check for blocklist, model and firmware updates"
+            default y
+            help
+                Downloads the signed manifest published by the project's
+                GitHub Actions workflow. Nothing is uploaded.
+
+        config POCKETHOLE_UPDATE_URL
+            string "Update base URL (manifest.txt and manifest.sig live here)"
+            default "https://github.com/ArkaKhorchidian/PocketHole/releases/download/updates"
+
+        config POCKETHOLE_UPDATE_INTERVAL_H
+            int "Hours between checks"
+            range 1 168
+            default 24
+
+        config POCKETHOLE_UPDATE_FIRMWARE
+            bool "Install firmware updates (with automatic rollback)"
+            default y
+
+        config POCKETHOLE_UPDATE_ALLOW_HTTP
+            bool "Allow plain HTTP update URLs (local testing only)"
+            default n
+            select ESP_HTTPS_OTA_ALLOW_HTTP
+            help
+                The manifest signature still protects the content, but use
+                HTTPS for anything real.
+
+    endmenu
+
     menu "Bypass protection"
 
         config POCKETHOLE_BYPASS_REDIRECT_DNS

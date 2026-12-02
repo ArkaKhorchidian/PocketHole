@@ -8,6 +8,7 @@
 // Milestone 5: bypass protection (DNS redirect, DoT/DoH blocking, opt-out canaries).
 // Milestone 6: TinyML classifier for ad/tracking domains on no list.
 // Milestone 7: dashboard (per-device stats, editable allow-list, pause).
+// Milestone 8: signed cloud updates (blocklist A/B, model, firmware OTA).
 
 #include <string.h>
 
@@ -16,6 +17,7 @@
 #include "bypass_guard.h"
 #include "classifier.h"
 #include "controls.h"
+#include "updater.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -32,7 +34,6 @@
 
 static const char *TAG = "pockethole";
 
-static hashset_t s_blocklist;
 static hashset_t s_allowlist;
 static hashset_t s_canary;
 static hashset_t s_doh_names;
@@ -71,7 +72,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    ESP_ERROR_CHECK(blocklist_load(&s_blocklist));
+    ESP_ERROR_CHECK(blocklist_load());
     hashset_init_sorted(&s_allowlist, NULL, 0);  // user allow-list comes with the web UI
 
     // Saved network from the portal wins; the menuconfig value is a dev fallback.
@@ -88,7 +89,7 @@ void app_main(void)
     }
 
     ESP_ERROR_CHECK(wifi_bridge_start(ssid, pass));
-    blocklist_attach_bloom(&s_blocklist);  // after Wi-Fi has taken its memory
+    blocklist_attach_bloom();  // after Wi-Fi has taken its memory
     classifier_start();  // optional: without a model, the lists alone decide
 
 #if CONFIG_POCKETHOLE_BYPASS_BLOCK_DOH
@@ -98,7 +99,7 @@ void app_main(void)
                                               bypass_doh_domains_len) ? ESP_OK : ESP_ERR_NO_MEM);
 #endif
     const dns_proxy_config_t dns_cfg = {
-        .blocklist = &s_blocklist,
+        .blocklist = blocklist_set(),
         .allowlist = &s_allowlist,
         .canary = s_canary.count ? &s_canary : NULL,
         .doh_names = s_doh_names.count ? &s_doh_names : NULL,
@@ -111,5 +112,6 @@ void app_main(void)
     ESP_ERROR_CHECK(bypass_guard_start(wifi_bridge_ap_netif(), wifi_bridge_ap_ip()));
     ESP_ERROR_CHECK(portal_start());
     display_start();  // optional: blocking keeps working if the panel fails
+    updater_start();
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
 }

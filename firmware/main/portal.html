@@ -118,6 +118,16 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
       <div class="row"><h2>Just blocked</h2></div>
       <ul id="recentlist" class="items"></ul>
     </div>
+
+    <div id="swcard" class="card hidden">
+      <div class="row"><h2>Software</h2><button id="checknow" class="link">Check now</button></div>
+      <ul class="items">
+        <li><span class="name">Firmware</span><span id="swfw" class="count"></span></li>
+        <li><span class="name">Blocklist</span><span id="swlist" class="count"></span></li>
+        <li><span class="name">AI model</span><span id="swmodel" class="count"></span></li>
+      </ul>
+      <div id="swresult" class="meta"></div>
+    </div>
   </section>
 
   <!-- Devices --------------------------------------------------------->
@@ -269,6 +279,19 @@ function renderStatus(s) {
     ? 'Everything is let through for another ' + Math.floor(s.paused_s / 60) + ':' + String(s.paused_s % 60).padStart(2, '0') + '.'
     : 'Something not loading? Let everything through for a while.';
 
+  // Software / updates
+  if (s.update) {
+    const u = s.update;
+    $('swcard').classList.toggle('hidden', !s.configured);
+    const ver = (cur, avail) => cur + (avail && String(avail) !== String(cur) && avail ? ' \u2192 ' + avail : '');
+    $('swfw').textContent = ver(u.fw, u.fw_avail);
+    $('swlist').textContent = ver(u.list || 'built-in', u.list_avail || '');
+    $('swmodel').textContent = ver(u.model || 'none', u.model_avail || '');
+    const when = u.ago < 0 ? 'Not checked yet' : 'Checked ' + (u.ago < 90 ? 'just now' : u.ago < 5400 ? Math.round(u.ago / 60) + ' min ago' : Math.round(u.ago / 3600) + ' h ago');
+    $('swresult').textContent = !u.enabled ? 'Automatic updates are off' : u.checking ? 'Checking for updates...' : when + ': ' + u.result;
+    $('checknow').disabled = u.checking || !u.enabled;
+  }
+
   // Wi-Fi tab
   $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
   $('forget').classList.toggle('hidden', !s.configured);
@@ -292,6 +315,7 @@ document.querySelectorAll('[data-pause]').forEach(b => b.onclick = async () => {
   await post('/api/pause', {minutes: b.dataset.pause}); poll();
 });
 $('resume').onclick = async () => { await post('/api/pause', {minutes: 0}); };
+$('checknow').onclick = async () => { $('checknow').disabled = true; await post('/api/update', {}); setTimeout(poll, 500); };
 
 // ---- overview lists ---------------------------------------------------
 function domainRow(domain, right, tagText, tagCls) {

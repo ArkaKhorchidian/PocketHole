@@ -30,7 +30,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | 100k+ domain blocklist in flash + Bloom filter | ✅ milestone 3: ~278k domains, 512 KB Bloom filter in PSRAM |
 | On-device TinyML classifier | ✅ milestone 6: TFLite Micro, blocks/flags new ad domains |
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ✅ milestone 5 |
-| Cloud sync & OTA | ⏳ dual OTA slots in partition table |
+| Cloud sync & OTA | ✅ milestone 8: signed daily updates via GitHub Actions; A/B blocklist, model, firmware with rollback |
 | Dashboard & controls | ✅ milestone 7: per-device stats, top blocked, editable allow-list, pause (web + screen) |
 
 ## Layout
@@ -47,6 +47,8 @@ firmware/                     ESP-IDF v5.5 project
     bypass_guard.c            lwIP glue for bypass protection (input hook + AP output wrapper)
     classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
     controls.c                allow-list (NVS, live swap), pause timer, device nicknames
+    updater.c                 signed manifest check; blocklist A/B swap, model write, HTTPS OTA
+    update_pubkey.pem         public key that update manifests must be signed with
     lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
     portal.c / portal.html    setup + dashboard web app and its JSON API; 302 for captive checks
@@ -61,6 +63,7 @@ firmware/                     ESP-IDF v5.5 project
     mlfeat.c                  domain -> feature vector (mirrors tools/ml/features.py)
     mlfile.c                  model image format: header, thresholds, CRC, guard table
     devstats.c                per-device counters + Space-Saving top-k of blocked domains
+    manifest.c / sigverify.c  update manifest parsing, ECDSA P-256 signature check (mbedTLS)
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
@@ -71,6 +74,8 @@ tools/
   build_blocklist.py          merge public lists -> firmware/blocklist/blocklist.bin
   allowlist.txt               domains never to block
   ml/                         train.py, features.py, requirements.txt
+  publish/                    keygen.py, make_manifest.py (signing), requirements.txt
+.github/workflows/updates.yml daily publishing of signed updates
 tests/host/                   unit tests for pocketcore + a Python->C image round trip
 tests/ui/                     renders the UI to PNGs on your laptop
 docs/ui/                      rendered screenshots
@@ -132,7 +137,9 @@ make -C tests/host
 Builds `pocketcore` with ASan/UBSan and checks hashing, suffix matching, DNS parsing, sinkhole and captive
 responses, form decoding, JSON escaping, bypass packet rewriting (checksums stay valid), the image format, Bloom filter false-positive rate, and
 an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats),
-C-vs-Python feature vectors, and the checked-in model image.
+C-vs-Python feature vectors, the checked-in model image, and a manifest signed by
+`tools/publish/make_manifest.py` verified with the firmware's mbedTLS (built for the host from
+ESP-IDF, so the host tests need `IDF_PATH` or ESP-IDF at `~/esp/esp-idf-v5.5.6`).
 
 ## Dashboard
 
@@ -294,6 +301,51 @@ caught.
 - DoH to a resolver not on the built-in list, VPNs, and anything tunnelled can't be seen.
 - PocketHole doesn't route IPv6 to clients, so there's no IPv6 path to bypass through.
 
+## Cloud updates
+
+Devices keep themselves current with no server to run and nothing sent back.
+
+**Publishing** (`.github/workflows/updates.yml`, daily at 05:17 UTC or by hand):
+1. rebuilds the blocklist from the public sources,
+2. retrains the AI model on Sundays (or when asked),
+3. builds the firmware when `PROJECT_VER` in `firmware/CMakeLists.txt` changes,
+4. writes `manifest.txt`, which lists each file's serial or version, size and SHA-256 and ends
+   with an ECDSA P-256 signature line,
+5. uploads the versioned files, then the manifest, to the rolling
+   [`updates` release](https://github.com/ArkaKhorchidian/PocketHole/releases/tag/updates), and
+   prunes files that neither the new nor the previous manifest references.
+
+**On the device** (`updater.c`), 90 s after the uplink comes up and then every 24 h (±10%), or
+from the dashboard's **Check now**:
+- The signature is verified against `update_pubkey.pem`, built into the firmware. A manifest with
+  a lower sequence number than one already seen is refused, so old files can't be replayed.
+- **Firmware** newer than the running version is installed with ESP-IDF HTTPS OTA into the
+  other app slot. Its SHA-256 is checked against the manifest before switching. Bootloader
+  rollback is on: if the new firmware doesn't run for 60 s, the previous one comes back.
+- **Blocklist:** a newer serial is downloaded into the inactive slot (`blocklist` /
+  `blocklist_b`), checked (SHA-256, header, CRC, sort order), given its Bloom filter and
+  swapped in live, with no reboot. At boot the newer of the two slots wins, so a USB-flashed list
+  and a cloud update never conflict.
+- **Model:** a newer serial is staged in PSRAM and checked (SHA-256, format, CRC) before the
+  model partition is rewritten; then the device restarts. If power fails mid-write, the CRC
+  check keeps the AI off until the next update. The lists keep working.
+
+The dashboard's Software card shows the running versions, what's available, and the last
+check's result. Settings live in `idf.py menuconfig` → PocketHole → Cloud updates (URL,
+interval, firmware updates on/off, plain-HTTP for local testing).
+
+**Signing key setup (once):**
+
+```bash
+tools/ml/.venv/bin/pip install -r tools/publish/requirements.txt
+tools/ml/.venv/bin/python tools/publish/keygen.py      # writes tools/keys/ (git-ignored) + firmware/main/update_pubkey.pem
+gh secret set PH_SIGNING_KEY < tools/keys/update_signing_key.pem
+```
+
+Keep a backup of `tools/keys/update_signing_key.pem`. Devices only accept manifests signed by
+it, so losing it means re-flashing every device over USB to change keys. To release firmware,
+bump `PROJECT_VER`, push, and run the workflow (or wait for the next daily run).
+
 ## How the setup portal works
 
 - **Captive mode** is on when no network is configured, or the uplink has been down for more than
@@ -310,7 +362,5 @@ caught.
 ## Next milestones
 
 1. **Dashboard PIN** for shared networks, plus persisting stats across reboots.
-2. **Cloud sync & OTA**: serve the blocklist and model images (its `serial` field is already there) and
-   firmware over HTTPS; the device downloads into the inactive slot/partition and verifies the CRC.
-3. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
+2. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,
    WPA2-Enterprise (PEAP/MSCHAPv2) credentials in the portal.

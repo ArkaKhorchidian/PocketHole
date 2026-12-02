@@ -7,6 +7,8 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "hashset.h"
 #include "mlfeat.h"
 #include "mlfile.h"
@@ -36,6 +38,7 @@ TfLiteTensor *s_in;
 TfLiteTensor *s_out;
 float *s_features;
 CacheEntry *s_cache;
+SemaphoreHandle_t s_lock;  // held during inference; see classifier_suspend()
 
 float sigmoid(float x)
 {
@@ -105,6 +108,7 @@ bool load()
     s_info.block_p = sigmoid(s_model.block_logit);
     s_info.guard_sites = s_model.guard_count;
     s_info.built_at = s_model.built_at;
+    s_info.serial = s_model.serial;
     s_info.test_recall = s_model.test_recall;
     s_info.test_fpr = s_model.test_fpr;
     s_info.model_bytes = s_model.tflite_len;
@@ -172,6 +176,7 @@ extern "C" esp_err_t classifier_start(void)
     s_info.status = "turned off in menuconfig";
     return ESP_OK;
 #else
+    s_lock = xSemaphoreCreateMutex();
     if (!load()) {
         return ESP_FAIL;
     }
@@ -213,8 +218,14 @@ extern "C" classifier_verdict_t classifier_check(const char *name, float *prob)
         s_info.cache_hits++;
         logit = c.logit;
     } else {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (!s_info.ready) {  // suspended while we waited
+            xSemaphoreGive(s_lock);
+            return CLASSIFIER_SKIP;
+        }
         int64_t t0 = esp_timer_get_time();
         logit = infer(name);
+        xSemaphoreGive(s_lock);
         s_info.last_us = (uint32_t)(esp_timer_get_time() - t0);
         s_info.scored++;
         if (isnan(logit)) {
@@ -237,6 +248,17 @@ extern "C" classifier_verdict_t classifier_check(const char *name, float *prob)
         s_info.flagged++;
     }
     return v;
+}
+
+extern "C" void classifier_suspend(void)
+{
+    if (!s_lock) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_info.ready = false;
+    s_info.status = "suspended for update";
+    xSemaphoreGive(s_lock);
 }
 
 extern "C" void classifier_get_info(classifier_info_t *out)
