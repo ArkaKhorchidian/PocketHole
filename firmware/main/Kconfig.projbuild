@@ -47,6 +47,19 @@ menu "PocketHole"
             (about 0.1% false positives). Shrunk automatically if the heap
             can't spare it.
 
+    config POCKETHOLE_DISPLAY_BRIGHTNESS
+        int "Display brightness (%)"
+        range 10 100
+        default 80
+
+    config POCKETHOLE_DISPLAY_DIM_S
+        int "Dim the display after this many idle seconds"
+        range 5 3600
+        default 30
+        help
+            Protects the AMOLED from burn-in. Tap to wake. The screen stays
+            bright while the device is waiting to be set up.
+
     config POCKETHOLE_BLOCK_TTL
         int "TTL (seconds) for sinkholed answers"
         default 60

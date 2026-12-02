@@ -25,3 +25,10 @@ typedef struct {
 esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg);
 
 void dns_proxy_get_stats(dns_proxy_stats_t *out);
+
+#define DNS_RECENT_MAX      8
+#define DNS_RECENT_NAME_LEN 64  // longer names are truncated with "..."
+
+// Most recently blocked distinct names, newest first. Returns how many were
+// written (at most `max`, at most DNS_RECENT_MAX).
+int dns_proxy_recent_blocked(char out[][DNS_RECENT_NAME_LEN], int max);

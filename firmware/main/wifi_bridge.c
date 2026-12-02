@@ -462,6 +462,10 @@ void wifi_bridge_get_status(wifi_bridge_status_t *st)
     if (st->connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         st->rssi = ap.rssi;
     }
+    wifi_sta_list_t stas;
+    if (esp_wifi_ap_get_sta_list(&stas) == ESP_OK) {
+        st->clients = stas.num;
+    }
 }
 
 bool wifi_bridge_captive_active(void)

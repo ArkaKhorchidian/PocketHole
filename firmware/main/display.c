@@ -1,0 +1,107 @@
+#include "display.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "blocklist_store.h"
+#include "bsp/esp-bsp.h"
+#include "dns_proxy.h"
+#include "esp_log.h"
+#include "lvgl.h"
+#include "sdkconfig.h"
+#include "ui.h"
+#include "wifi_bridge.h"
+
+static const char *TAG = "display";
+
+#define REFRESH_MS       1000
+#define BRIGHT_PERCENT   CONFIG_POCKETHOLE_DISPLAY_BRIGHTNESS
+#define DIM_PERCENT      8
+#define DIM_AFTER_MS     (CONFIG_POCKETHOLE_DISPLAY_DIM_S * 1000)
+
+static ui_model_t s_model;
+static int s_brightness = -1;
+
+static void set_brightness(int percent)
+{
+    if (percent != s_brightness) {
+        bsp_display_brightness_set(percent);
+        s_brightness = percent;
+    }
+}
+
+static void fill_model(ui_model_t *m)
+{
+    wifi_bridge_status_t st;
+    dns_proxy_stats_t ds;
+    blocklist_info_t bl;
+    wifi_bridge_get_status(&st);
+    dns_proxy_get_stats(&ds);
+    blocklist_get_info(&bl);
+
+    if (st.attempt == ATTEMPT_PENDING) {
+        m->uplink = UI_UPLINK_CONNECTING;
+        strlcpy(m->ssid, st.attempt_ssid, sizeof(m->ssid));
+    } else if (st.connected) {
+        m->uplink = UI_UPLINK_ONLINE;
+        strlcpy(m->ssid, st.ssid, sizeof(m->ssid));
+    } else if (st.configured) {
+        m->uplink = UI_UPLINK_OFFLINE;
+        strlcpy(m->ssid, st.ssid, sizeof(m->ssid));
+    } else {
+        m->uplink = UI_UPLINK_SETUP;
+        m->ssid[0] = '\0';
+    }
+    m->rssi = st.connected ? st.rssi : 0;
+    m->queries = ds.queries;
+    m->blocked = ds.blocked;
+    m->clients = (uint32_t)st.clients;
+    m->list_count = bl.count;
+
+    strlcpy(m->ap_ssid, CONFIG_POCKETHOLE_AP_SSID, sizeof(m->ap_ssid));
+    strlcpy(m->ap_pass, CONFIG_POCKETHOLE_AP_PASS, sizeof(m->ap_pass));
+    uint32_t ip = wifi_bridge_ap_ip();
+    const uint8_t *b = (const uint8_t *)&ip;
+    snprintf(m->portal_url, sizeof(m->portal_url), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+
+    static char recent[DNS_RECENT_MAX][DNS_RECENT_NAME_LEN];
+    int n = dns_proxy_recent_blocked(recent, UI_RECENT_MAX);
+    for (int i = 0; i < n; i++) {
+        strlcpy(m->recent[i], recent[i], sizeof(m->recent[i]));
+    }
+    m->recent_count = n;
+}
+
+// Runs in the LVGL task with the display lock held.
+static void on_refresh(lv_timer_t *t)
+{
+    fill_model(&s_model);
+    ui_update(&s_model);
+
+    // AMOLED pixels age with on-time: dim when nobody is touching the screen,
+    // but stay bright while the portal needs attention.
+    uint32_t idle = lv_display_get_inactive_time(NULL);
+    bool needs_attention = s_model.uplink == UI_UPLINK_SETUP;
+    set_brightness(idle > DIM_AFTER_MS && !needs_attention ? DIM_PERCENT : BRIGHT_PERCENT);
+}
+
+esp_err_t display_start(void)
+{
+    lv_display_t *disp = bsp_display_start();
+    if (!disp) {
+        ESP_LOGE(TAG, "display start failed; continuing headless");
+        return ESP_FAIL;
+    }
+    if (!bsp_display_lock(1000)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    ui_create(disp);
+    fill_model(&s_model);
+    ui_update(&s_model);
+    lv_timer_create(on_refresh, REFRESH_MS, NULL);
+    bsp_display_unlock();
+
+    set_brightness(BRIGHT_PERCENT);
+    ESP_LOGI(TAG, "status screen up");
+    return ESP_OK;
+}

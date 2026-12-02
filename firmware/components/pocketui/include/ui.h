@@ -1,0 +1,60 @@
+// PocketHole on-device UI (LVGL 9). Pure LVGL: no ESP-IDF calls, so it also
+// builds on a laptop (tests/ui renders it to PNGs).
+//
+// Three swipeable pages:
+//   0 Home    blocked counter + ring, uplink, devices
+//   1 Recent  most recently blocked domains, live
+//   2 Join    QR code for the PocketHole Wi-Fi + portal address
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define UI_RECENT_MAX 8
+#define UI_NAME_LEN   64
+
+enum { UI_PAGE_HOME = 0, UI_PAGE_RECENT, UI_PAGE_JOIN, UI_PAGE_COUNT };
+
+typedef enum {
+    UI_UPLINK_SETUP = 0,  // no upstream network saved yet
+    UI_UPLINK_CONNECTING, // trying credentials from the portal
+    UI_UPLINK_ONLINE,
+    UI_UPLINK_OFFLINE,    // saved network unreachable
+} ui_uplink_t;
+
+typedef struct {
+    ui_uplink_t uplink;
+    char ssid[33];          // upstream (or the one being tried)
+    int rssi;               // dBm, 0 if unknown
+    uint32_t queries;
+    uint32_t blocked;
+    uint32_t clients;       // devices on the PocketHole AP
+    uint32_t list_count;    // domains on the blocklist
+    char ap_ssid[33];       // for the join QR code
+    char ap_pass[65];
+    char portal_url[40];
+    int recent_count;
+    char recent[UI_RECENT_MAX][UI_NAME_LEN];  // newest first
+} ui_model_t;
+
+// Build all pages on the display's active screen. Call with the LVGL lock held.
+void ui_create(lv_display_t *disp);
+
+// Refresh from a model snapshot. Cheap to call every second; the QR code is
+// only regenerated when the AP credentials change. Call with the LVGL lock held.
+void ui_update(const ui_model_t *m);
+
+void ui_show_page(int page, bool animate);
+
+// Format n with thousands separators ("12,345"), or "1.2M" past a million.
+void ui_format_count(uint32_t n, char *out, size_t out_sz);
+
+#ifdef __cplusplus
+}
+#endif

@@ -11,9 +11,10 @@ EECS E4764 Fall '26 AIoT, Group 15: Andre Mai, Arka Khorchidian, Kristian Dimitr
 
 [Waveshare ESP32-S3-Touch-AMOLED-1.8](https://www.waveshare.com/wiki/ESP32-S3-Touch-AMOLED-1.8)
 (Amazon ASIN X004JBN0S1): ESP32-S3R8 with 8 MB octal PSRAM, 16 MB flash, a 368×448 AMOLED touch
-screen, PMU, IMU, RTC and audio codec. Only the S3, flash, PSRAM and Wi-Fi are used so far. The
-display and touch controllers differ between board revisions (SH8601 + FT3168 vs CO5300 +
-CST820), so check yours before the display work.
+screen, PMU, IMU, RTC and audio codec. PocketHole uses the S3, flash, PSRAM, Wi-Fi, the AMOLED and
+touch. The display and touch controllers differ between board revisions (original: SH8601 +
+FT3168; V2 from mid-2026: CO5300 + CST816). Waveshare's BSP detects which one it's talking to by
+probing the touch controller's I2C address.
 
 The milestone 1 to 3 code was written for an Adafruit Feather HUZZAH32 (classic ESP32, 4 MB) and
 ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults` and
@@ -30,7 +31,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | On-device TinyML classifier | ⏳ partition reserved (`model`, 1 MB) |
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ⏳ |
 | Cloud sync & OTA | ⏳ dual OTA slots in partition table |
-| Dashboard & controls | 🟡 portal shows uplink + query/block counts; per-device stats, allow-list, LED to come |
+| Dashboard & controls | 🟡 AMOLED status screen + web portal show live stats; per-device stats, allow-list, pause to come |
 
 ## Layout
 
@@ -42,8 +43,11 @@ firmware/                     ESP-IDF v5.5 project
     dns_proxy.c               UDP/53 proxy: captive -> portal IP, block -> sinkhole, else forward
     creds_store.c             upstream SSID/password in NVS
     blocklist_store.c         mmap + verify the flash list (seed-list fallback), size the Bloom filter
+    display.c                 Waveshare BSP bring-up, 1 Hz UI refresh, idle dimming
+    idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
     portal.c / portal.html    HTTP setup page + JSON API, 302 for captive-network checks
     Kconfig.projbuild         PocketHole settings (SSIDs, AP IP, upstream DNS)
+  components/pocketui/        LVGL UI (home / recent / join pages), no IDF deps (host-renderable)
   components/pocketcore/      pure C, no IDF deps (host-testable)
     hashset.c                 sorted 64-bit FNV-1a hashes, binary search, parent-domain match
     blfile.c                  blocklist image format: header, CRC-32, sort-order check
@@ -57,6 +61,8 @@ tools/
   build_blocklist.py          merge public lists -> firmware/blocklist/blocklist.bin
   allowlist.txt               domains never to block
 tests/host/                   unit tests for pocketcore + a Python->C image round trip
+tests/ui/                     renders the UI to PNGs on your laptop
+docs/ui/                      rendered screenshots
 ```
 
 ## Build & flash
@@ -116,6 +122,34 @@ Builds `pocketcore` with ASan/UBSan and checks hashing, suffix matching, DNS par
 responses, form decoding, JSON escaping, the image format, Bloom filter false-positive rate, and
 an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats).
 
+## Status screen
+
+| Home | Recent | Setup |
+|---|---|---|
+| ![home](docs/ui/home.png) | ![recent](docs/ui/recent.png) | ![setup](docs/ui/setup.png) |
+
+Swipe between three pages:
+
+- **Home:** blocked count, a ring showing the share of lookups blocked, uplink and signal,
+  connected devices, list size.
+- **Recent:** the last 8 distinct blocked names, live. Long names are shortened from the
+  front so the domain stays readable.
+- **Join:** a Wi-Fi QR code for the PocketHole network plus the portal address. With no saved
+  network the screen opens here and stays at full brightness; once the uplink comes up it
+  slides back to Home.
+
+The screen refreshes once a second and dims to 8% after `CONFIG_POCKETHOLE_DISPLAY_DIM_S` (30 s)
+without a touch, to protect the AMOLED from burn-in. A tap wakes it. If the panel fails to start,
+PocketHole carries on headless.
+
+The UI (`components/pocketui`) only reads a plain `ui_model_t` struct, so it builds on a laptop too:
+
+```bash
+make -C tests/ui        # needs one `idf.py build` first to fetch LVGL; PNGs land in tests/ui/out/
+```
+
+Use it to check layout changes before flashing. The renders above come from it.
+
 ## How the blocklist works
 
 `tools/build_blocklist.py` downloads StevenBlack hosts, OISD big, EasyPrivacy and EasyList
@@ -162,7 +196,8 @@ query, which is negligible.
 1. **Bypass protection**: NAPT hook or netif filter that rewrites client UDP/53 to other
    resolvers, plus blocking of known DoH/DoT endpoints.
 2. **TinyML** classifier on lexical / n-gram domain features (TFLite Micro).
-3. **Dashboard**: per-device stats, allow-list, pause, status LED.
+3. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
+   status screen).
 4. **Cloud sync & OTA**: serve the blocklist image (its `serial` field is already there) and
    firmware over HTTPS; the device downloads into the inactive slot/partition and verifies the CRC.
 5. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,

@@ -1,0 +1,2 @@
+dependencies:
+  lvgl/lvgl: "^9.6"  # lv_obj_set_hidden() etc. are 9.6+

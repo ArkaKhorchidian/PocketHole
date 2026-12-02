@@ -21,6 +21,7 @@ typedef struct {
     esp_ip4_addr_t ip;
     int8_t rssi;
     bool captive;               // DNS is answering with the portal address
+    int clients;                // devices associated with the PocketHole AP
     wifi_attempt_t attempt;
     char attempt_ssid[CREDS_SSID_MAX + 1];
     char error[64];

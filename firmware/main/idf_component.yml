@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=5.5,<6.1"
+  # Waveshare's board support package: CO5300/SH8601 AMOLED over QSPI,
+  # CST816/FT3168 touch (auto-detected per board revision), LVGL port.
+  waveshare/esp32_s3_touch_amoled_1_8: "^2.0.3"

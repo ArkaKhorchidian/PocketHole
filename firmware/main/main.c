@@ -4,6 +4,7 @@
 // and a DNS proxy that sinkholes domains on a built-in blocklist.
 // Milestone 2: captive setup portal; upstream credentials live in NVS.
 // Milestone 3: 100k+ domain blocklist mmapped from flash, Bloom filter in RAM.
+// Milestone 4: AMOLED status screen (LVGL) on the Waveshare ESP32-S3 board.
 
 #include <string.h>
 
@@ -18,6 +19,7 @@
 #include "hashset.h"
 #include "nvs_flash.h"
 #include "portal.h"
+#include "display.h"
 #include "sdkconfig.h"
 #include "wifi_bridge.h"
 
@@ -87,5 +89,6 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
     ESP_ERROR_CHECK(portal_start());
+    display_start();  // optional: blocking keeps working if the panel fails
     xTaskCreate(stats_task, "stats", 3072, NULL, 2, NULL);
 }

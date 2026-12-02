@@ -42,6 +42,53 @@ static dns_proxy_config_t s_cfg;
 static dns_proxy_stats_t s_stats;
 static pending_t s_pending[PENDING_SLOTS];
 
+// Recently blocked names for the display, newest first. Written by the DNS
+// task, read by the UI task.
+static char s_recent[DNS_RECENT_MAX][DNS_RECENT_NAME_LEN];
+static int s_recent_count;
+static portMUX_TYPE s_recent_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void remember_blocked(const char *name)
+{
+    char entry[DNS_RECENT_NAME_LEN];
+    size_t n = strlen(name);
+    if (n < sizeof(entry)) {
+        memcpy(entry, name, n + 1);
+    } else {
+        // Keep the tail: "...tracking.example.com" says more than the head.
+        // (ASCII: the display's built-in fonts have no U+2026.)
+        size_t keep = sizeof(entry) - 1 - 3;
+        memcpy(entry, "...", 3);
+        memcpy(entry + 3, name + n - keep, keep + 1);
+    }
+
+    taskENTER_CRITICAL(&s_recent_mux);
+    // Move an existing entry to the front instead of listing it twice
+    // (A and AAAA lookups for the same name arrive back to back).
+    int at = s_recent_count < DNS_RECENT_MAX ? s_recent_count : DNS_RECENT_MAX - 1;
+    for (int i = 0; i < s_recent_count; i++) {
+        if (strcmp(s_recent[i], entry) == 0) {
+            at = i;
+            break;
+        }
+    }
+    if (at == s_recent_count) {
+        s_recent_count++;
+    }
+    memmove(s_recent[1], s_recent[0], (size_t)at * DNS_RECENT_NAME_LEN);
+    memcpy(s_recent[0], entry, sizeof(entry));
+    taskEXIT_CRITICAL(&s_recent_mux);
+}
+
+int dns_proxy_recent_blocked(char out[][DNS_RECENT_NAME_LEN], int max)
+{
+    taskENTER_CRITICAL(&s_recent_mux);
+    int n = s_recent_count < max ? s_recent_count : max;
+    memcpy(out, s_recent, (size_t)n * DNS_RECENT_NAME_LEN);
+    taskEXIT_CRITICAL(&s_recent_mux);
+    return n;
+}
+
 void dns_proxy_get_stats(dns_proxy_stats_t *out)
 {
     *out = s_stats;  // word-sized fields; a torn read only skews a counter
@@ -133,6 +180,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
             sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
         }
         s_stats.blocked++;
+        remember_blocked(q.qname);
         ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
                  IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
         return;

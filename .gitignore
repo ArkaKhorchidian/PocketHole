@@ -1,7 +1,6 @@
 # ESP-IDF build output
 firmware/build/
 firmware/managed_components/
-firmware/dependencies.lock
 
 # Generated config holds Wi-Fi passwords from menuconfig; only sdkconfig.defaults is tracked
 firmware/sdkconfig
@@ -17,3 +16,5 @@ tests/host/*.dSYM
 # Generated blocklist image (tools/build_blocklist.py)
 firmware/blocklist/
 tests/host/build/
+tests/ui/build/
+tests/ui/out/
