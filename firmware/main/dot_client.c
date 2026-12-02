@@ -5,10 +5,12 @@
 #include "dns_msg.h"
 #include "dotframe.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_tls.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/message_buffer.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
@@ -29,7 +31,7 @@ static const char *TAG = "dot";
 #define INFLIGHT_TTL_US  (5LL * 1000 * 1000)   // the proxy gives up at 4 s
 #define IDLE_CLOSE_US    (120LL * 1000 * 1000) // stop keeping it alive after this
 #define KEEPALIVE_US     (8LL * 1000 * 1000)   // Cloudflare closes idle TLS after ~10 s
-#define UDP_REPLY_MAX    1232   // what we hand back to clients over UDP
+#define ANSWER_BUF_BYTES (48 * 1024)  // answers waiting for the DNS task (PSRAM)
 
 typedef struct {
     uint16_t len;
@@ -46,7 +48,9 @@ static QueueHandle_t s_queue;
 static int s_reply_sock = -1;
 static struct sockaddr_in s_reply_to;
 static esp_tls_t *s_tls;
-static dot_reader_t s_reader;
+static dot_reader_t *s_reader;   // 16 KB: in PSRAM
+static MessageBufferHandle_t s_answers;
+static StaticMessageBuffer_t s_answers_struct;
 static inflight_t s_inflight[INFLIGHT_MAX];
 static int64_t s_last_activity;   // last real query/answer
 static int64_t s_last_sent;       // last bytes written (incl. keepalives)
@@ -80,6 +84,11 @@ bool dot_client_usable(void)
     return s_queue && esp_timer_get_time() >= s_backoff_until;
 }
 
+size_t dot_client_take_answer(uint8_t *buf, size_t buf_sz)
+{
+    return s_answers ? xMessageBufferReceive(s_answers, buf, buf_sz, 0) : 0;
+}
+
 bool dot_client_send(const uint8_t *msg, size_t len)
 {
     if (!dot_client_usable() || len == 0 || len > QUERY_MAX) {
@@ -98,7 +107,7 @@ static void disconnect(void)
         esp_tls_conn_destroy(s_tls);
         s_tls = NULL;
     }
-    dot_reader_init(&s_reader);
+    dot_reader_init(s_reader);
     s_status.state = DOT_IDLE;
 }
 
@@ -127,7 +136,7 @@ static bool connect_tls(void)
         set_error("TLS connection failed");
         return false;
     }
-    dot_reader_init(&s_reader);
+    dot_reader_init(s_reader);
     s_status.state = DOT_UP;
     s_status.connects++;
     s_consecutive_fails = 0;
@@ -229,16 +238,21 @@ static void on_answer(const uint8_t *msg, size_t len, size_t full_len, void *ctx
     }
     s_status.answers++;
     s_last_activity = esp_timer_get_time();
-    static uint8_t small[UDP_REPLY_MAX];
-    if (full_len > UDP_REPLY_MAX) {
-        // Over TLS there's no size limit; over UDP to the client there is.
-        len = dns_build_truncated_response(msg, len, small, sizeof(small));
-        msg = small;
+    // Bigger than we keep (> DOT_MSG_MAX): all we can pass on is "truncated".
+    static uint8_t tc[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
+    if (full_len > len) {
+        len = dns_build_truncated_response(msg, len, tc, sizeof(tc));
+        msg = tc;
         if (!len) {
             return;
         }
     }
-    sendto(s_reply_sock, msg, len, 0, (struct sockaddr *)&s_reply_to, sizeof(s_reply_to));
+    // The DNS proxy sizes the reply for its client (UDP or TCP).
+    if (xMessageBufferSend(s_answers, msg, len, 0) != len) {
+        return;  // backlog full; the proxy times the query out
+    }
+    static const uint8_t ring = 1;
+    sendto(s_reply_sock, &ring, 1, 0, (struct sockaddr *)&s_reply_to, sizeof(s_reply_to));
 }
 
 // Read whatever has arrived; false if the connection broke.
@@ -266,7 +280,7 @@ static bool pump_reads(int timeout_ms)
         if (n <= 0) {
             return false;  // closed by the server (idle timeout) or error
         }
-        if (!dot_reader_feed(&s_reader, buf, (size_t)n, on_answer, NULL)) {
+        if (!dot_reader_feed(s_reader, buf, (size_t)n, on_answer, NULL)) {
             set_error("bad response framing");
             return false;
         }
@@ -366,9 +380,14 @@ esp_err_t dot_client_start(uint16_t reply_port)
     s_reply_to.sin_port = htons(reply_port);
     s_reply_to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     s_queue = xQueueCreate(QUEUE_DEPTH, sizeof(item_t));
-    if (!s_queue) {
+    uint32_t psram = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    s_reader = heap_caps_malloc(sizeof(*s_reader), psram);
+    uint8_t *store = heap_caps_malloc(ANSWER_BUF_BYTES, psram);
+    if (!s_queue || !s_reader || !store) {
         return ESP_ERR_NO_MEM;
     }
+    dot_reader_init(s_reader);
+    s_answers = xMessageBufferCreateStatic(ANSWER_BUF_BYTES, store, &s_answers_struct);
     s_status.state = DOT_IDLE;
     // TLS handshakes need a deep stack.
     if (xTaskCreate(dot_task, "dot", 8192, NULL, 5, NULL) != pdPASS) {

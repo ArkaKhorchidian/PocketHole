@@ -23,8 +23,9 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 CONFIG_LWIP_IP_FORWARD=y
 CONFIG_LWIP_IPV4_NAPT=y
 
-# Headroom for DNS + web server sockets
-CONFIG_LWIP_MAX_SOCKETS=16
+# Sockets: DNS (UDP, TCP listener + 4 clients, upstream), DoT, web server,
+# updater / uplink probe
+CONFIG_LWIP_MAX_SOCKETS=24
 
 # Display (LVGL 9 via the Waveshare BSP)
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y

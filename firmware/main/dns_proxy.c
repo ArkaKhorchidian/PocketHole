@@ -1,19 +1,24 @@
-// UDP/53 DNS proxy.
+// DNS proxy for PocketHole's clients, over UDP and TCP on port 53.
 //
-// One task select()s on two sockets:
-//   - srv: bound to :53, receives client queries on the AP side
-//   - up:  connected to the upstream resolver, receives forwarded answers
+// One task select()s on:
+//   - srv:    UDP :53, client queries on the AP side
+//   - tcp:    TCP :53 listener, plus up to TCP_CONN_MAX client connections
+//             (RFC 7766: clients retry over TCP when a UDP reply is truncated)
+//   - up:     UDP socket to the upstream resolver(s); also receives the
+//             DNS-over-TLS client's 1-byte "answers waiting" doorbell
 // Allowed queries get a fresh random transaction ID (to resist cache
 // poisoning and avoid collisions between clients) and are tracked in a small
-// pending table so answers can be routed back to the right client.
+// pending table so answers can be routed back to the right client, sized
+// for its transport (UDP: at most 1232 bytes, else "truncated"; TCP: full).
 
 #include "dns_proxy.h"
 
 #include <string.h>
 
 #include "classifier.h"
-#include "dot_client.h"
 #include "dns_msg.h"
+#include "dot_client.h"
+#include "dotframe.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif_ip_addr.h"
@@ -27,23 +32,49 @@
 
 static const char *TAG = "dns";
 
-#define DNS_PORT          53
-#define DNS_BUF_SIZE      1500
-#define PENDING_SLOTS     32
+#ifndef DNS_PORT                // overridable for the host test harness (tests/proxy)
+#define DNS_PORT           53
+#endif
+#ifndef UPSTREAM_PORT
+#define UPSTREAM_PORT      53
+#endif
+#define DNS_BUF_SIZE       1500
+#define UDP_REPLY_MAX      1232     // DNS Flag Day size; bigger -> TC, client retries over TCP
+#define PENDING_SLOTS      32
 #define PENDING_TIMEOUT_US (4 * 1000 * 1000)
+#define TCP_CONN_MAX       4
+#define TCP_IDLE_US        (10LL * 1000 * 1000)  // RFC 7766 suggests a few seconds
+
+// Where a reply goes.
+typedef struct {
+    bool tcp;
+    struct sockaddr_in addr;   // UDP client (also the TCP peer, for stats/logs)
+    int slot;                  // TCP connection slot
+    uint32_t gen;              // ...and its generation, so a reused slot never gets it
+} client_t;
 
 typedef struct {
     bool in_use;
     uint16_t client_id;
     uint16_t upstream_id;
-    struct sockaddr_in client;
+    client_t client;
     uint32_t upstream;       // resolver this query went to (network byte order)
     int64_t sent_at;
     dns_query_t q;           // kept so we can SERVFAIL on timeout
     uint8_t head[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
 } pending_t;
 
+typedef struct {
+    int fd;                  // -1 = free
+    uint32_t gen;
+    struct sockaddr_in peer;
+    int64_t last_active;
+    dot_reader_t *reader;    // 16 KB each, PSRAM
+} tcp_conn_t;
+
 static dns_proxy_config_t s_cfg;
+static int s_srv = -1, s_up = -1, s_tcp = -1;
+static tcp_conn_t s_conns[TCP_CONN_MAX];
 
 // Upstream resolver choice. 1.1.1.1 (or the configured one) normally; the
 // network's own DNS while a sign-in page is pending, or for a while when the
@@ -62,8 +93,8 @@ static volatile uint8_t s_upstream_reason;    // dns_upstream_reason_t
 #define IS_STRICT_DOT 0
 #endif
 
-// Pseudo-address for "send over DNS-over-TLS": the DoT client hands answers
-// back from 127.0.0.1, so replies match on it like any other resolver.
+// Pseudo-address for "sent over DNS-over-TLS"; answers come from the DoT
+// client's message buffer and are matched against it like any resolver.
 #define UPSTREAM_DOT ((uint32_t)PP_HTONL(INADDR_LOOPBACK))
 
 static uint32_t choose_upstream(bool passthrough)
@@ -93,6 +124,7 @@ void dns_proxy_upstream(uint32_t *addr, dns_upstream_reason_t *reason)
     *addr = s_upstream_now ? s_upstream_now : s_primary;
     *reason = (dns_upstream_reason_t)s_upstream_reason;
 }
+
 // Allow-list and device stats are changed/read from other tasks (portal,
 // display) while the DNS task uses them.
 static const hashset_t *s_allow;
@@ -161,7 +193,50 @@ void dns_proxy_get_stats(dns_proxy_stats_t *out)
     *out = s_stats;  // word-sized fields; a torn read only skews a counter
 }
 
-static void expire_pending(int srv)
+// ---- replies ----------------------------------------------------------------
+
+static void tcp_close(int slot)
+{
+    tcp_conn_t *c = &s_conns[slot];
+    if (c->fd >= 0) {
+        close(c->fd);
+        c->fd = -1;
+        c->gen++;  // answers still on their way to the old connection are dropped
+    }
+}
+
+// Send a reply to whoever asked, sized for the transport. `msg` may be
+// rewritten (truncation).
+static void reply(const client_t *to, const uint8_t *msg, size_t len)
+{
+    if (!to->tcp) {
+        static uint8_t tc[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
+        if (len > UDP_REPLY_MAX) {
+            // Too big for UDP: say so (TC), and the client asks again over TCP.
+            len = dns_build_truncated_response(msg, len, tc, sizeof(tc));
+            msg = tc;
+            if (!len) {
+                return;
+            }
+        }
+        sendto(s_srv, msg, len, 0, (const struct sockaddr *)&to->addr, sizeof(to->addr));
+        return;
+    }
+    tcp_conn_t *c = &s_conns[to->slot];
+    if (c->fd < 0 || c->gen != to->gen) {
+        return;  // that client went away
+    }
+    uint8_t prefix[2] = {(uint8_t)(len >> 8), (uint8_t)len};
+    if (send(c->fd, prefix, 2, 0) != 2 || send(c->fd, msg, len, 0) != (ssize_t)len) {
+        tcp_close(to->slot);
+        return;
+    }
+    c->last_active = esp_timer_get_time();
+}
+
+// ---- pending upstream queries -------------------------------------------------
+
+static void expire_pending(void)
 {
     int64_t now = esp_timer_get_time();
     uint8_t resp[sizeof(((pending_t *)0)->head)];
@@ -172,7 +247,7 @@ static void expire_pending(int srv)
         }
         size_t n = dns_build_servfail_response(p->head, &p->q, resp, sizeof(resp));
         if (n) {
-            sendto(srv, resp, n, 0, (struct sockaddr *)&p->client, sizeof(p->client));
+            reply(&p->client, resp, n);
         }
         p->in_use = false;
         s_stats.upstream_timeouts++;
@@ -216,6 +291,8 @@ static uint16_t new_upstream_id(void)
         }
     }
 }
+
+// ---- policy -----------------------------------------------------------------
 
 typedef enum {
     VERDICT_FORWARD,    // on no list: the classifier gets a say
@@ -286,15 +363,19 @@ void dns_proxy_devstats_snapshot(devstats_t *out)
     xSemaphoreGive(s_dev_mux);
 }
 
-static void handle_client_query(int srv, int up, uint8_t *buf, int len,
-                                struct sockaddr_in *from)
+// One query from a client (UDP datagram or one TCP message). `buf` is
+// rewritten in place when forwarded.
+static void handle_client_query(uint8_t *buf, size_t len, const client_t *from)
 {
-    const uint32_t ip = from->sin_addr.s_addr;
+    const uint32_t ip = from->addr.sin_addr.s_addr;
     static uint8_t resp[DNS_BUF_SIZE];
     dns_query_t q;
     s_stats.queries++;
+    if (from->tcp) {
+        s_stats.tcp_queries++;
+    }
 
-    if (dns_parse_query(buf, (size_t)len, &q) != DNS_PARSE_OK) {
+    if (dns_parse_query(buf, len, &q) != DNS_PARSE_OK) {
         s_stats.dropped++;
         return;
     }
@@ -305,7 +386,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         size_t n = dns_build_captive_response(buf, &q, (const uint8_t *)&s_cfg.portal_ip,
                                               resp, sizeof(resp));
         if (n) {
-            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+            reply(from, resp, n);
         }
         s_stats.captive++;
         account(ip, NULL);
@@ -317,14 +398,13 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
     if (v == VERDICT_NXDOMAIN) {
         size_t n = dns_build_nxdomain_response(buf, &q, resp, sizeof(resp));
         if (n) {
-            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+            reply(from, resp, n);
         }
         s_stats.canary++;
         account(ip, NULL);
         ESP_LOGI(TAG, "NXDOMAIN %s (opt-out signal)", q.qname);
         return;
     }
-    // Paused from the dashboard or the screen: let everything through.
     // Paused by the user, or the upstream Wi-Fi's sign-in page is pending:
     // let everything through (the sign-in page may need "tracker" domains).
     bool passthrough = s_cfg.passthrough && s_cfg.passthrough();
@@ -353,7 +433,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         size_t n = dns_build_sinkhole_response(buf, &q, CONFIG_POCKETHOLE_BLOCK_TTL,
                                                resp, sizeof(resp));
         if (n) {
-            sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
+            reply(from, resp, n);
         }
         s_stats.blocked++;
         if (v == VERDICT_BLOCK_DOH) {
@@ -362,8 +442,8 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         remember_blocked(q.qname, kind);
         account(ip, q.qname);
         if (kind == DNS_RECENT_LIST) {
-            ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
-                     IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
+            ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR "%s", q.qname, q.qtype,
+                     IP2STR((esp_ip4_addr_t *)&ip), from->tcp ? " (TCP)" : "");
         }
         return;
     }
@@ -388,7 +468,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
     buf[0] = (uint8_t)(p->upstream_id >> 8);
     buf[1] = (uint8_t)p->upstream_id;
     if (p->upstream == UPSTREAM_DOT) {
-        if (dot_client_send(buf, (size_t)len)) {
+        if (dot_client_send(buf, len)) {
             s_stats.forwarded++;
             return;
         }
@@ -399,9 +479,9 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         p->upstream = s_primary;  // auto: plain DNS for this one
         s_upstream_reason = DNS_UPSTREAM_PRIMARY;
     }
-    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(DNS_PORT),
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(UPSTREAM_PORT),
                              .sin_addr.s_addr = p->upstream};
-    if (sendto(up, buf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
+    if (sendto(s_up, buf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
         ESP_LOGW(TAG, "upstream send failed (errno %d)", errno);
         p->sent_at = 0;  // let expire_pending() SERVFAIL it right away
         return;
@@ -410,7 +490,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
     ESP_LOGD(TAG, "FWD %s (type %u)", q.qname, q.qtype);
 }
 
-static void handle_upstream_answer(int srv, uint8_t *buf, int len, uint32_t from)
+static void handle_upstream_answer(uint8_t *buf, size_t len, uint32_t from)
 {
     if (len < DNS_HEADER_LEN) {
         return;
@@ -423,21 +503,9 @@ static void handle_upstream_answer(int srv, uint8_t *buf, int len, uint32_t from
             if (from == s_primary) {
                 s_primary_fails = 0;
             }
-            // Clients get at most 1232 bytes over UDP (the DNS Flag Day size);
-            // bigger answers become "truncated" replies, never cut-off garbage.
-            static uint8_t tc[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
-            if (len > 1232) {
-                size_t n = dns_build_truncated_response(buf, (size_t)len, tc, sizeof(tc));
-                if (!n) {
-                    p->in_use = false;
-                    return;
-                }
-                memcpy(buf, tc, n);
-                len = (int)n;
-            }
             buf[0] = (uint8_t)(p->client_id >> 8);
             buf[1] = (uint8_t)p->client_id;
-            sendto(srv, buf, len, 0, (struct sockaddr *)&p->client, sizeof(p->client));
+            reply(&p->client, buf, len);
             p->in_use = false;
             return;
         }
@@ -445,18 +513,96 @@ static void handle_upstream_answer(int srv, uint8_t *buf, int len, uint32_t from
     // Late or unsolicited answer: ignore.
 }
 
-static int open_server_socket(void)
+// ---- TCP clients -------------------------------------------------------------
+
+typedef struct {
+    int slot;
+} tcp_ctx_t;
+
+static void on_tcp_query(const uint8_t *msg, size_t len, size_t full_len, void *ctx)
 {
-    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    tcp_ctx_t *t = ctx;
+    if (full_len != len) {
+        return;  // a 16 KB "query" is not a query
+    }
+    tcp_conn_t *c = &s_conns[t->slot];
+    client_t from = {.tcp = true, .addr = c->peer, .slot = t->slot, .gen = c->gen};
+    c->last_active = esp_timer_get_time();
+    // The reader's buffer is ours until the next feed; forwarding rewrites the ID.
+    handle_client_query((uint8_t *)msg, len, &from);
+}
+
+static void tcp_accept(void)
+{
+    struct sockaddr_in peer;
+    socklen_t plen = sizeof(peer);
+    int fd = accept(s_tcp, (struct sockaddr *)&peer, &plen);
+    if (fd < 0) {
+        return;
+    }
+    // A free slot, or the quietest connection makes room.
+    int slot = 0;
+    for (int i = 0; i < TCP_CONN_MAX; i++) {
+        if (s_conns[i].fd < 0) {
+            slot = i;
+            break;
+        }
+        if (s_conns[i].last_active < s_conns[slot].last_active) {
+            slot = i;
+        }
+    }
+    tcp_close(slot);
+    struct timeval to = {.tv_sec = 2, .tv_usec = 0};  // never let one client stall the proxy
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof(to));
+    tcp_conn_t *c = &s_conns[slot];
+    c->fd = fd;
+    c->peer = peer;
+    c->last_active = esp_timer_get_time();
+    dot_reader_init(c->reader);
+}
+
+static void tcp_read(int slot)
+{
+    tcp_conn_t *c = &s_conns[slot];
+    uint8_t buf[512];
+    int n = recv(c->fd, buf, sizeof(buf), 0);
+    if (n <= 0) {
+        tcp_close(slot);
+        return;
+    }
+    tcp_ctx_t ctx = {.slot = slot};
+    if (!dot_reader_feed(c->reader, buf, (size_t)n, on_tcp_query, &ctx)) {
+        tcp_close(slot);
+    }
+}
+
+static void tcp_expire(void)
+{
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < TCP_CONN_MAX; i++) {
+        if (s_conns[i].fd >= 0 && now - s_conns[i].last_active > TCP_IDLE_US) {
+            tcp_close(i);
+        }
+    }
+}
+
+// ---- sockets & task -----------------------------------------------------------
+
+static int open_server_socket(int type)
+{
+    int s = socket(AF_INET, type, type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
     if (s < 0) {
         return -1;
     }
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     struct sockaddr_in addr = {
         .sin_family = AF_INET,
         .sin_port = htons(DNS_PORT),
         .sin_addr.s_addr = htonl(INADDR_ANY),
     };
-    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        (type == SOCK_STREAM && listen(s, TCP_CONN_MAX) < 0)) {
         close(s);
         return -1;
     }
@@ -464,7 +610,7 @@ static int open_server_socket(void)
 }
 
 // Unconnected: queries go to whichever resolver choose_upstream() picks.
-// Bound to a known port so the DoT client can hand answers back to it.
+// Bound to a known port so the DoT client can ring it.
 static int open_upstream_socket(uint16_t *port)
 {
     s_primary = inet_addr(CONFIG_POCKETHOLE_UPSTREAM_DNS);
@@ -487,45 +633,95 @@ static int open_upstream_socket(uint16_t *port)
 static void dns_task(void *arg)
 {
     static uint8_t buf[DNS_BUF_SIZE];
-    int srv = open_server_socket();
+    // DoT answers can be up to DOT_MSG_MAX (TCP clients get them whole).
+    uint8_t *big = heap_caps_malloc(DOT_MSG_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_srv = open_server_socket(SOCK_DGRAM);
+    s_tcp = open_server_socket(SOCK_STREAM);
     uint16_t up_port = 0;
-    int up = open_upstream_socket(&up_port);
-    if (srv < 0 || up < 0) {
+    s_up = open_upstream_socket(&up_port);
+    if (s_srv < 0 || s_up < 0 || !big) {
         ESP_LOGE(TAG, "socket setup failed (errno %d)", errno);
         vTaskDelete(NULL);
         return;
     }
+    if (s_tcp < 0) {
+        ESP_LOGW(TAG, "no DNS over TCP (errno %d); UDP only", errno);
+    }
+    for (int i = 0; i < TCP_CONN_MAX; i++) {
+        s_conns[i].fd = -1;
+        s_conns[i].reader = heap_caps_malloc(sizeof(dot_reader_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_conns[i].reader) {
+            s_tcp = -1;  // can't serve TCP without buffers
+        }
+    }
     dot_client_start(up_port);
-    ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
-             CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)(s_block ? s_block->count : 0),
-             (unsigned)(s_allow ? s_allow->count : 0));
+    ESP_LOGI(TAG, "listening on :53 (UDP%s), upstream %s, %u blocked / %u allowed entries",
+             s_tcp >= 0 ? " + TCP" : "", CONFIG_POCKETHOLE_UPSTREAM_DNS,
+             (unsigned)(s_block ? s_block->count : 0), (unsigned)(s_allow ? s_allow->count : 0));
 
-    int maxfd = (srv > up ? srv : up) + 1;
     for (;;) {
         fd_set rfds;
         FD_ZERO(&rfds);
-        FD_SET(srv, &rfds);
-        FD_SET(up, &rfds);
+        int maxfd = s_srv > s_up ? s_srv : s_up;
+        FD_SET(s_srv, &rfds);
+        FD_SET(s_up, &rfds);
+        if (s_tcp >= 0) {
+            FD_SET(s_tcp, &rfds);
+            maxfd = s_tcp > maxfd ? s_tcp : maxfd;
+        }
+        for (int i = 0; i < TCP_CONN_MAX; i++) {
+            if (s_conns[i].fd >= 0) {
+                FD_SET(s_conns[i].fd, &rfds);
+                maxfd = s_conns[i].fd > maxfd ? s_conns[i].fd : maxfd;
+            }
+        }
         struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
-        int r = select(maxfd, &rfds, NULL, NULL, &tv);
+        int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
 
-        if (r > 0 && FD_ISSET(up, &rfds)) {
+        if (r > 0 && FD_ISSET(s_up, &rfds)) {
             struct sockaddr_in src;
             socklen_t srclen = sizeof(src);
-            int n = recvfrom(up, buf, sizeof(buf), 0, (struct sockaddr *)&src, &srclen);
-            if (n > 0) {
-                handle_upstream_answer(srv, buf, n, src.sin_addr.s_addr);
+            int n = recvfrom(s_up, buf, sizeof(buf), 0, (struct sockaddr *)&src, &srclen);
+            if (n == 1 && src.sin_addr.s_addr == UPSTREAM_DOT) {
+                // Doorbell from the DoT client: collect everything waiting.
+                size_t m;
+                while ((m = dot_client_take_answer(big, DOT_MSG_MAX)) > 0) {
+                    handle_upstream_answer(big, m, UPSTREAM_DOT);
+                }
+            } else if (n > 0 && src.sin_addr.s_addr != UPSTREAM_DOT) {
+                if (n == (int)sizeof(buf)) {
+                    // Filled the buffer: the datagram was probably cut. Never
+                    // pass on a cut message (TCP clients would take it as whole).
+                    static uint8_t tc[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
+                    n = (int)dns_build_truncated_response(buf, (size_t)n, tc, sizeof(tc));
+                    if (n > 0) {
+                        memcpy(buf, tc, (size_t)n);
+                    }
+                }
+                if (n > 0) {
+                    handle_upstream_answer(buf, (size_t)n, src.sin_addr.s_addr);
+                }
             }
         }
-        if (r > 0 && FD_ISSET(srv, &rfds)) {
+        if (r > 0 && FD_ISSET(s_srv, &rfds)) {
             struct sockaddr_in from;
             socklen_t fromlen = sizeof(from);
-            int n = recvfrom(srv, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
+            int n = recvfrom(s_srv, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
             if (n > 0) {
-                handle_client_query(srv, up, buf, n, &from);
+                client_t c = {.tcp = false, .addr = from};
+                handle_client_query(buf, (size_t)n, &c);
             }
         }
-        expire_pending(srv);
+        if (r > 0 && s_tcp >= 0 && FD_ISSET(s_tcp, &rfds)) {
+            tcp_accept();
+        }
+        for (int i = 0; r > 0 && i < TCP_CONN_MAX; i++) {
+            if (s_conns[i].fd >= 0 && FD_ISSET(s_conns[i].fd, &rfds)) {
+                tcp_read(i);
+            }
+        }
+        expire_pending();
+        tcp_expire();
     }
 }
 

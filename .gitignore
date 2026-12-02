@@ -26,3 +26,4 @@ __pycache__/
 
 # Update signing key (keep a backup somewhere safe; never commit)
 tools/keys/
+tests/proxy/build/

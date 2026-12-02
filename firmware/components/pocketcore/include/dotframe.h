@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define DOT_MSG_MAX 4096  // bytes kept per message; bigger ones are cut (see below)
+#define DOT_MSG_MAX 16384  // bytes kept per message; bigger ones are cut (see below)
 
 // `len` bytes of the message are in `msg`; `full_len` is its real size. When
 // full_len > len the message was bigger than DOT_MSG_MAX and only its start

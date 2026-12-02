@@ -40,7 +40,7 @@ firmware/                     ESP-IDF v5.5 project
   main/
     main.c                    boot: NVS, netif, blocklist, start bridge + DNS + portal
     wifi_bridge.c             SoftAP + STA, NAPT, DHCP DNS, trial-then-save switching, 802.1X
-    dns_proxy.c               UDP/53 proxy: captive -> portal IP, block -> sinkhole, else forward
+    dns_proxy.c               DNS on UDP + TCP :53: captive, block -> sinkhole, AI, forward
     creds_store.c             upstream SSID/password in NVS
     blocklist_store.c         mmap + verify the flash list (seed-list fallback), size the Bloom filter
     display.c                 Waveshare BSP bring-up, 1 Hz UI refresh, idle dimming
@@ -81,6 +81,7 @@ tools/
 .github/workflows/updates.yml daily publishing of signed updates
 tests/host/                   unit tests for pocketcore + a Python->C image round trip
 tests/ui/                     renders the UI to PNGs on your laptop
+tests/proxy/                  runs the real dns_proxy.c on your laptop against a fake resolver
 docs/ui/                      rendered screenshots
 ```
 
@@ -418,10 +419,32 @@ While an upstream sign-in page is pending, lookups go to that network's own DNS 
 because the login page won't work otherwise. The dashboard shows which mode is in effect
 ("🔒 Lookups encrypted to cloudflare-dns.com", or why not).
 
-**Limit:** apps that need answers over 1,232 bytes retry over DNS-over-TCP, which PocketHole
-doesn't serve to clients yet. Everyday browsing never needs it.
+### DNS over TCP
+
+PocketHole answers on TCP port 53 too (RFC 7766), for the few answers too big for UDP. Replies
+to UDP clients are capped at 1,232 bytes: anything bigger comes back with the TC ("truncated")
+flag, and the client asks again over TCP, where it gets the full answer. Up to 4 TCP clients
+are served at once, each with pipelined queries; when a fifth arrives, the quietest
+connection is dropped. Idle connections close after 10 s. Filtering is identical to UDP.
+
+Full-size TCP answers come from the DNS-over-TLS path. Its answers travel to the DNS task
+through a 48 KB PSRAM message buffer, up to 16 KB each, with a 1-byte loopback datagram as the
+doorbell. Over plain DNS (port 853 blocked), upstream answers are UDP too, and anything over
+1,500 bytes is passed on as truncated rather than cut off.
+
+`tests/proxy` compiles the real `dns_proxy.c` on the host with FreeRTOS, ESP-IDF and lwIP
+stand-ins, and drives it over real sockets against a fake resolver that serves a 5 KB TXT
+answer:
+
+```bash
+make -C tests/proxy      # needs a non-loopback IPv4 address (Wi-Fi up)
+```
+
+It checks UDP and TCP forwarding, blocking, pipelining, truncation, a client that hangs up
+early, slot eviction, and the full 5,293-byte answer over TCP via the (emulated) DoT path,
+under AddressSanitizer and UBSan.
 
 ## Next milestones
 
-1. **Dashboard PIN** for shared networks, plus persisting stats across reboots.
-2. **DNS over TCP for clients**, for the rare answers too big for UDP.
+1. **Dashboard PIN** for shared networks.
+2. **Persist stats** (devices, top blocked, counters) across reboots.

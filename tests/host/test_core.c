@@ -885,10 +885,11 @@ static void test_dotframe(void)
     dot_reader_init(&r);
     CHECK(!dot_reader_feed(&r, zero, 2, dot_collect, &seen));
 
-    // A 5148-byte answer (microsoft.com TXT really is that big) keeps its
-    // first DOT_MSG_MAX bytes and the stream carries on with the next one.
-    static uint8_t big[5148 + 2 + 42];
-    static uint8_t bigmsg[5148];
+    // An answer bigger than DOT_MSG_MAX keeps its first DOT_MSG_MAX bytes and
+    // the stream carries on with the next message.
+    enum { BIG = DOT_MSG_MAX + 3000 };
+    static uint8_t big[BIG + 2 + 42];
+    static uint8_t bigmsg[BIG];
     memset(bigmsg, 0xCC, sizeof(bigmsg));
     size_t bn = dot_frame(bigmsg, sizeof(bigmsg), big, sizeof(big));
     bn += dot_frame(b, sizeof(b), big + bn, sizeof(big) - bn);
@@ -899,7 +900,16 @@ static void test_dotframe(void)
         CHECK(dot_reader_feed(&r, big + off, n, dot_collect, &seen));
     }
     CHECK(seen.count == 2);
-    CHECK(seen.lens[0] == DOT_MSG_MAX && seen.full[0] == 5148 && seen.first[0] == 0xCC);
+    CHECK(seen.lens[0] == DOT_MSG_MAX && seen.full[0] == BIG && seen.first[0] == 0xCC);
+
+    // A real 5148-byte answer (microsoft.com TXT) now fits whole.
+    static uint8_t mid[5148 + 2];
+    memset(bigmsg, 0xDD, 5148);
+    size_t mn = dot_frame(bigmsg, 5148, mid, sizeof(mid));
+    dot_seen_t seen2 = {0};
+    dot_reader_init(&r);
+    CHECK(dot_reader_feed(&r, mid, mn, dot_collect, &seen2));
+    CHECK(seen2.count == 1 && seen2.lens[0] == 5148 && seen2.full[0] == 5148);
     CHECK(seen.lens[1] == 40 && seen.full[1] == 40 && seen.first[1] == 0xBB);
 
     // Truncating an oversized answer keeps header + question, sets TC.

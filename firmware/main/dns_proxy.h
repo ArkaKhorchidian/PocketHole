@@ -18,6 +18,7 @@ typedef struct {
     uint32_t ai_blocked;   // blocked by the classifier (also in `blocked`)
     uint32_t ai_flagged;   // classifier suspicious but still resolved
     uint32_t paused;       // would have been blocked, let through while paused
+    uint32_t tcp_queries;  // queries that came in over TCP (also in `queries`)
 } dns_proxy_stats_t;
 
 typedef struct {
