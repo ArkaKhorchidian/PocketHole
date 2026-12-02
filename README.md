@@ -226,9 +226,17 @@ Use it to check layout changes before flashing. The renders above come from it, 
 simulates taps on the Controls page to check that the pause button is wired up and that the
 PIN reset needs two taps.
 
-The LVGL draw buffer lives in internal DMA RAM (10 lines, 7.4 KB): the AMOLED's SPI driver can't
-send from PSRAM, and with the buffer there the screen stayed blank ("Failed to allocate priv TX
-buffer").
+Rendering is tuned for the board, as measured by its built-in benchmark
+(`CONFIG_POCKETHOLE_DISPLAY_BENCH`, off by default: the pages flip by themselves and the log shows
+frame times). A full-screen redraw went from ~97 ms to ~24 ms, so swipes went from ~10 to ~40 fps:
+
+- Two 32-line draw buffers in internal DMA RAM, so LVGL draws one strip while DMA sends the other.
+  The panel's SPI driver can't send from PSRAM (with the buffer there the screen stayed blank,
+  "Failed to allocate priv TX buffer"), and short strips are slow: each one re-walks every widget.
+- LVGL's heap is in PSRAM (`main/lv_mem_psram.c`) instead of a 64 KB block of internal RAM, which
+  makes room for those buffers. Internal RAM free after boot went up, not down.
+- `-O2` instead of `-Og`, a 32 KB instruction cache (LVGL runs from flash), and a 15 ms
+  refresh and touch-read period.
 
 ## How the blocklist works
 

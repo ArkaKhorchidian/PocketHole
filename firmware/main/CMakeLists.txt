@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c" "auth.c"
+    SRCS "main.c" "wifi_bridge.c" "dns_proxy.c" "creds_store.c" "portal.c" "blocklist_store.c" "display.c" "bypass_guard.c" "classifier.cc" "controls.c" "updater.c" "uplink_probe.c" "dot_client.c" "auth.c" "lv_mem_psram.c"
     INCLUDE_DIRS "." "lwip_hooks"
     EMBED_TXTFILES "portal.html" "update_pubkey.pem"
     PRIV_REQUIRES pocketcore esp_wifi esp_netif esp_event esp_timer esp_http_server
@@ -35,3 +35,7 @@ if(EXISTS "${model_bin}")
 else()
     message(WARNING "no ${model_bin}: the AI classifier will be off (run tools/ml/train.py)")
 endif()
+
+# lv_mem_psram.c implements LVGL's allocator, which LVGL's own archive calls;
+# that archive comes after ours on the link line, so pull the file in early.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u lv_malloc_core")

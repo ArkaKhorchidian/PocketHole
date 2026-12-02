@@ -87,6 +87,13 @@ menu "PocketHole"
             Protects the AMOLED from burn-in. Tap to wake. The screen stays
             bright while the device is waiting to be set up.
 
+    config POCKETHOLE_DISPLAY_BENCH
+        bool "Benchmark the screen (flip pages and log frame rates)"
+        default n
+        help
+            For tuning only: after boot the screen swipes through its pages
+            by itself and logs frames per second and render times.
+
     choice POCKETHOLE_AI_MODE
         prompt "AI classifier (TinyML) for domains on no list"
         default POCKETHOLE_AI_MODE_AUTO

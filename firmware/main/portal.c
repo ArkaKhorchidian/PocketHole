@@ -667,7 +667,7 @@ static esp_err_t gated(httpd_req_t *req)
 
 static void set_session_cookie(httpd_req_t *req, const char *token)
 {
-    static char cookie[96];  // must outlive the response send
+    static char cookie[128];  // must outlive the response send
     snprintf(cookie, sizeof(cookie), AUTH_COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000",
              token);
     httpd_resp_set_hdr(req, "Set-Cookie", cookie);
