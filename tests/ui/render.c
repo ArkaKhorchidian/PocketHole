@@ -25,6 +25,35 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     lv_display_flush_ready(d);
 }
 
+// Simulated touch: a pointer device the test can press/release.
+static lv_point_t s_touch_pt;
+static bool s_touch_down;
+static int s_pause_calls = -1;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    data->point = s_touch_pt;
+    data->state = s_touch_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void fake_pause(uint32_t minutes)
+{
+    s_pause_calls = (int)minutes;
+}
+
+static void tap(int x, int y)
+{
+    s_touch_pt.x = x;
+    s_touch_pt.y = y;
+    for (int phase = 0; phase < 2; phase++) {
+        s_touch_down = phase == 0;
+        for (int i = 0; i < 5; i++) {
+            lv_tick_inc(20);
+            lv_timer_handler();
+        }
+    }
+}
+
 static void write_ppm(const char *path)
 {
     FILE *f = fopen(path, "wb");
@@ -62,6 +91,11 @@ int main(void)
     lv_display_set_buffers(disp, s_draw, NULL, sizeof(s_draw), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(disp, flush_cb);
     ui_create(disp);
+    lv_indev_t *touch = lv_indev_create();
+    lv_indev_set_type(touch, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(touch, touch_read);
+    static const ui_actions_t actions = {.pause = fake_pause};
+    ui_set_actions(&actions);
 
     ui_model_t m = {0};
     strcpy(m.ap_ssid, "PocketHole");
@@ -100,6 +134,17 @@ int main(void)
     shot(disp, &m, UI_PAGE_HOME, "4_online_home");
     shot(disp, &m, UI_PAGE_RECENT, "5_online_recent");
     shot(disp, &m, UI_PAGE_JOIN, "6_online_join");
+    shot(disp, &m, UI_PAGE_CONTROLS, "6b_controls");
+    tap(184, 226);  // "Pause 15 min"
+    printf("tap Pause 15 min -> pause(%d)\n", s_pause_calls);
+    if (s_pause_calls != 15) {
+        fprintf(stderr, "FAIL: button did not call pause(15)\n");
+        return 1;
+    }
+    m.paused_s = 14 * 60 + 52;
+    shot(disp, &m, UI_PAGE_CONTROLS, "6c_controls_paused");
+    shot(disp, &m, UI_PAGE_HOME, "6d_home_paused");
+    m.paused_s = 0;
 
     m.uplink = UI_UPLINK_OFFLINE;
     m.recent_count = 0;

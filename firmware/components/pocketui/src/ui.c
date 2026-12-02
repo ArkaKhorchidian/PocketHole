@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -30,6 +31,9 @@ static lv_obj_t *s_recent_rows[UI_RECENT_MAX];
 static lv_obj_t *s_recent_empty;
 static lv_obj_t *s_recent_sub;
 static lv_obj_t *s_recent_legend;
+// Controls
+static lv_obj_t *s_ctl_state, *s_ctl_detail, *s_ctl_pause15, *s_ctl_pause60, *s_ctl_resume;
+static ui_actions_t s_actions;
 // Join
 static lv_obj_t *s_join_title, *s_join_hint, *s_qr, *s_join_creds, *s_join_url;
 static char s_qr_payload[256];  // "WIFI:T:WPA;S:<escaped>;P:<escaped>;;"
@@ -189,6 +193,82 @@ static void build_recent(lv_obj_t *t)
     lv_obj_align(s_recent_empty, LV_ALIGN_CENTER, 0, 0);
 }
 
+void ui_set_actions(const ui_actions_t *actions)
+{
+    if (actions) {
+        s_actions = *actions;
+    }
+}
+
+static void on_pause_click(lv_event_t *e)
+{
+    uint32_t minutes = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+    if (s_actions.pause) {
+        s_actions.pause(minutes);
+    }
+}
+
+static lv_obj_t *big_button(lv_obj_t *parent, const char *text, uint32_t bg, uint32_t fg,
+                            uint32_t minutes)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, W - 48, 60);
+    lv_obj_set_style_radius(b, 16, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x2A332E), LV_STATE_PRESSED);
+    lv_obj_t *l = label(b, &lv_font_montserrat_20, fg, text);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, on_pause_click, LV_EVENT_CLICKED, (void *)(uintptr_t)minutes);
+    return b;
+}
+
+static void build_controls(lv_obj_t *t)
+{
+    lv_obj_t *title = label(t, &lv_font_montserrat_20, C_TEXT, "Controls");
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 24, 26);
+
+    s_ctl_state = label(t, &lv_font_montserrat_48, C_ACCENT, "On");
+    lv_obj_align(s_ctl_state, LV_ALIGN_TOP_LEFT, 24, 70);
+    s_ctl_detail = label(t, &lv_font_montserrat_16, C_MUTED, "Blocking ads and trackers");
+    lv_obj_set_width(s_ctl_detail, W - 48);
+    lv_obj_align(s_ctl_detail, LV_ALIGN_TOP_LEFT, 24, 130);
+
+    s_ctl_pause15 = big_button(t, "Pause 15 min", C_TRACK, C_TEXT, 15);
+    lv_obj_align(s_ctl_pause15, LV_ALIGN_TOP_MID, 0, 196);
+    s_ctl_pause60 = big_button(t, "Pause 1 hour", C_TRACK, C_TEXT, 60);
+    lv_obj_align(s_ctl_pause60, LV_ALIGN_TOP_MID, 0, 270);
+    s_ctl_resume = big_button(t, "Resume blocking", C_ACCENT, 0x0B1A13, 0);
+    lv_obj_align(s_ctl_resume, LV_ALIGN_TOP_MID, 0, 196);
+    lv_obj_set_hidden(s_ctl_resume, true);
+
+    lv_obj_t *hint = label(t, &lv_font_montserrat_14, C_MUTED,
+                           "Devices and allow-list: open the\nPocketHole page on a connected phone");
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 356);
+}
+
+static void update_controls(const ui_model_t *m)
+{
+    char buf[64];
+    bool paused = m->paused_s > 0;
+    lv_obj_set_hidden(s_ctl_pause15, paused);
+    lv_obj_set_hidden(s_ctl_pause60, paused);
+    lv_obj_set_hidden(s_ctl_resume, !paused);
+    if (paused) {
+        snprintf(buf, sizeof(buf), "%lu:%02lu", (unsigned long)(m->paused_s / 60),
+                 (unsigned long)(m->paused_s % 60));
+        lv_label_set_text(s_ctl_state, buf);
+        lv_obj_set_style_text_color(s_ctl_state, lv_color_hex(C_WARN), 0);
+        lv_label_set_text(s_ctl_detail, "Paused: everything is let through");
+    } else {
+        lv_label_set_text(s_ctl_state, "On");
+        lv_obj_set_style_text_color(s_ctl_state, lv_color_hex(C_ACCENT), 0);
+        lv_label_set_text(s_ctl_detail, "Blocking ads and trackers");
+    }
+}
+
 static void build_join(lv_obj_t *t)
 {
     s_join_title = label(t, &lv_font_montserrat_20, C_TEXT, "Join PocketHole");
@@ -236,6 +316,7 @@ void ui_create(lv_display_t *disp)
 
     build_home(s_tiles[UI_PAGE_HOME]);
     build_recent(s_tiles[UI_PAGE_RECENT]);
+    build_controls(s_tiles[UI_PAGE_CONTROLS]);
     build_join(s_tiles[UI_PAGE_JOIN]);
 
     // Page dots sit on the screen, not in a tile, so they don't slide.
@@ -268,7 +349,10 @@ static void update_home(const ui_model_t *m)
     uint32_t color = C_MUTED;
     const char *word = "Setup";
     switch (m->uplink) {
-    case UI_UPLINK_ONLINE:     color = C_ACCENT; word = "Blocking"; break;
+    case UI_UPLINK_ONLINE:
+        color = m->paused_s ? C_WARN : C_ACCENT;
+        word = m->paused_s ? "Paused" : "Blocking";
+        break;
     case UI_UPLINK_CONNECTING: color = C_WARN;   word = "Connecting"; break;
     case UI_UPLINK_OFFLINE:    color = C_BAD;    word = "Offline"; break;
     case UI_UPLINK_SETUP:      color = C_WARN;   word = "Setup"; break;
@@ -283,12 +367,17 @@ static void update_home(const ui_model_t *m)
 
     uint32_t permille = m->queries ? (uint32_t)((uint64_t)m->blocked * 1000 / m->queries) : 0;
     lv_arc_set_value(s_arc, (int32_t)permille);
+    lv_obj_set_style_arc_color(s_arc, lv_color_hex(m->paused_s ? C_WARN : C_ACCENT), LV_PART_INDICATOR);
 
     ui_format_count(m->queries, q, sizeof(q));
     if (m->queries) {
         snprintf(buf, sizeof(buf), "%lu%% of %s lookups", (unsigned long)((permille + 5) / 10), q);
     } else {
         snprintf(buf, sizeof(buf), "Waiting for lookups");
+    }
+    if (m->paused_s) {
+        snprintf(buf, sizeof(buf), "Paused, %lu:%02lu left", (unsigned long)(m->paused_s / 60),
+                 (unsigned long)(m->paused_s % 60));
     }
     lv_label_set_text(s_ratio, buf);
 
@@ -307,7 +396,7 @@ static void update_home(const ui_model_t *m)
         snprintf(buf, sizeof(buf), "Can't reach %s", m->ssid);
         break;
     default:
-        snprintf(buf, sizeof(buf), "Swipe left twice to set me up");
+        snprintf(buf, sizeof(buf), "Swipe to the last page to set me up");
         break;
     }
     lv_label_set_text(s_uplink, buf);
@@ -432,6 +521,7 @@ void ui_update(const ui_model_t *m)
 {
     update_home(m);
     update_recent(m);
+    update_controls(m);
     update_join(m);
 
     // Jump to the page that matters when the state changes: the QR code

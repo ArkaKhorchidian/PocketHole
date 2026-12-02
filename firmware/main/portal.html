@@ -5,18 +5,22 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PocketHole</title>
 <style>
-:root{--bg:#f5f5f2;--card:#fff;--fg:#1a1a1a;--muted:#6b6b66;--line:#e4e4df;--accent:#1f7a5a;--accent-fg:#fff;--bad:#b3261e;--warn:#a15c00}
-@media (prefers-color-scheme:dark){:root{--bg:#121412;--card:#1c1f1c;--fg:#ececea;--muted:#9a9c97;--line:#2c302c;--accent:#4cc192;--accent-fg:#0b1a13;--bad:#ff8a80;--warn:#f0b35a}}
+:root{--bg:#f5f5f2;--card:#fff;--fg:#1a1a1a;--muted:#6b6b66;--line:#e4e4df;--accent:#1f7a5a;--accent-fg:#fff;--bad:#b3261e;--warn:#a15c00;--ai:#6d4bd1;--chip:#efefea}
+@media (prefers-color-scheme:dark){:root{--bg:#121412;--card:#1c1f1c;--fg:#ececea;--muted:#9a9c97;--line:#2c302c;--accent:#4cc192;--accent-fg:#0b1a13;--bad:#ff8a80;--warn:#f0b35a;--ai:#b18cff;--chip:#262a26}}
 *{box-sizing:border-box}
 body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
-main{max-width:440px;margin:0 auto;padding:20px 16px 40px}
-h1{font-size:22px;margin:4px 0 2px;letter-spacing:-.01em}
+main{max-width:520px;margin:0 auto;padding:18px 16px 48px}
+header{display:flex;align-items:center;gap:10px;margin:4px 0 14px}
+h1{font-size:22px;margin:0;flex:1;letter-spacing:-.01em}
 h1 span{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--fg);margin-right:8px;vertical-align:1px}
-.sub{color:var(--muted);margin:0 0 18px;font-size:14px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--muted)}
+nav{display:flex;gap:4px;background:var(--chip);border-radius:12px;padding:4px;margin-bottom:14px;position:sticky;top:8px;z-index:5}
+nav a{flex:1;text-align:center;padding:8px 4px;border-radius:9px;color:var(--muted);text-decoration:none;font-size:14px;font-weight:600}
+nav a.on{background:var(--card);color:var(--fg);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
 .row{display:flex;align-items:center;gap:10px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
-.dot.ok{background:var(--accent)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
+.dot.ok{background:var(--accent)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}.dot.ai{background:var(--ai)}
 .big{font-weight:600}
 .meta{color:var(--muted);font-size:13px;margin-top:6px}
 .stats{display:flex;gap:18px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
@@ -27,14 +31,22 @@ button{font:inherit;border:0;border-radius:10px;cursor:pointer}
 .link{background:none;color:var(--accent);padding:4px 2px;font-size:14px}
 .primary{width:100%;background:var(--accent);color:var(--accent-fg);padding:12px;font-weight:600;margin-top:12px}
 .primary:disabled{opacity:.5;cursor:default}
+.ghost{background:var(--chip);color:var(--fg);padding:10px 12px;font-weight:600;font-size:14px}
+.btns{display:flex;gap:8px;margin-top:12px}.btns button{flex:1}
+.mini{background:none;border:1px solid var(--line);color:var(--fg);padding:3px 10px;font-size:13px;border-radius:8px}
 .danger{background:none;color:var(--bad);font-size:14px;padding:8px 0}
 ul{list-style:none;margin:10px 0 0;padding:0}
-li button{width:100%;display:flex;align-items:center;gap:10px;background:none;color:var(--fg);padding:11px 6px;border-bottom:1px solid var(--line);border-radius:0;text-align:left}
-li:last-child button{border-bottom:0}
-li button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:8px}
-li button:disabled{color:var(--muted)}
-.name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tag{font-size:12px;color:var(--muted)}
+.items li{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.items li:last-child{border-bottom:0}
+.name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.count{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.tag{font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px;background:var(--chip);color:var(--muted)}
+.tag.ai{color:var(--ai)}.tag.flag{color:var(--warn)}
+.empty{color:var(--muted);font-size:14px;padding:10px 0}
+.nets li button{width:100%;display:flex;align-items:center;gap:10px;background:none;color:var(--fg);padding:11px 6px;border-bottom:1px solid var(--line);border-radius:0;text-align:left}
+.nets li:last-child button{border-bottom:0}
+.nets li button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 12%,transparent);border-radius:8px}
+.nets li button:disabled{color:var(--muted)}
 .bars{display:inline-flex;gap:2px;align-items:flex-end;height:14px}
 .bars i{width:3px;background:var(--line);border-radius:1px}
 .bars i.on{background:var(--fg)}
@@ -43,130 +55,357 @@ input{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--line);bor
 input:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .pw{position:relative}.pw input{padding-right:64px}
 .pw button{position:absolute;right:6px;top:6px;padding:6px 8px;background:none;color:var(--muted);font-size:13px}
+.addrow{display:flex;gap:8px;margin-top:12px}.addrow input{flex:1}.addrow button{flex:none}
 .msg{margin-top:12px;font-size:14px;min-height:1em}
 .msg.bad{color:var(--bad)}.msg.ok{color:var(--accent)}
-.hidden{display:none}
-.empty{color:var(--muted);font-size:14px;padding:12px 2px}
+.dev{padding:12px 0;border-bottom:1px solid var(--line)}.dev:last-child{border-bottom:0}
+.dev .sub{color:var(--muted);font-size:12px;margin-top:2px}
+.dev .nums{display:flex;gap:16px;white-space:nowrap;margin-top:8px;font-size:13px;color:var(--muted)}
+.dev .nums b{color:var(--fg);font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:3px;background:var(--chip);margin-top:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 14px;border-radius:12px;font-size:14px;display:flex;gap:12px;align-items:center;max-width:calc(100% - 32px)}
+.toast button{background:none;color:var(--bg);font-weight:700;text-decoration:underline;padding:0}
+.hidden{display:none!important}
 </style>
 </head>
 <body>
 <main>
-  <h1><span></span>PocketHole</h1>
-  <p class="sub">Ad-blocking Wi-Fi in your pocket</p>
+  <header>
+    <h1><span></span>PocketHole</h1>
+    <div class="pill"><div id="pdot" class="dot"></div><span id="pword">...</span></div>
+  </header>
 
-  <section class="card" aria-live="polite">
-    <div class="row"><div id="dot" class="dot"></div><div id="headline" class="big">Checking…</div></div>
-    <div id="detail" class="meta"></div>
-    <div id="stats" class="stats hidden">
-      <div><b id="q">0</b><small>DNS queries</small></div>
-      <div><b id="bl">0</b><small>blocked</small></div>
-      <div><b id="pct">0%</b><small>of lookups</small></div>
+  <nav id="tabs" class="hidden">
+    <a href="#overview" data-tab="overview">Overview</a>
+    <a href="#devices" data-tab="devices">Devices</a>
+    <a href="#allow" data-tab="allow">Allow-list</a>
+    <a href="#wifi" data-tab="wifi">Wi-Fi</a>
+  </nav>
+
+  <!-- Overview -------------------------------------------------------->
+  <section id="tab-overview">
+    <div class="card" aria-live="polite">
+      <div class="row"><div id="dot" class="dot"></div><div id="headline" class="big">Checking...</div></div>
+      <div id="detail" class="meta"></div>
+      <div id="stats" class="stats hidden">
+        <div><b id="q">0</b><small>DNS lookups</small></div>
+        <div><b id="bl">0</b><small>blocked</small></div>
+        <div><b id="pct">0%</b><small>of lookups</small></div>
+      </div>
+      <div id="listinfo" class="meta"></div>
+      <div id="bypassinfo" class="meta"></div>
+      <div id="aiinfo" class="meta"></div>
     </div>
-    <div id="listinfo" class="meta"></div>
-    <div id="bypassinfo" class="meta"></div>
-    <div id="aiinfo" class="meta"></div>
+
+    <div id="pausecard" class="card hidden">
+      <div class="row"><h2 id="pausetitle">Pause blocking</h2></div>
+      <div id="pausetext" class="meta">Something not loading? Let everything through for a while.</div>
+      <div id="pausebtns" class="btns">
+        <button class="ghost" data-pause="15">15 minutes</button>
+        <button class="ghost" data-pause="60">1 hour</button>
+      </div>
+      <button id="resume" class="primary hidden">Resume blocking</button>
+    </div>
+
+    <div id="topcard" class="card hidden">
+      <div class="row"><h2>Most blocked</h2></div>
+      <ul id="toplist" class="items"></ul>
+    </div>
+
+    <div id="recentcard" class="card hidden">
+      <div class="row"><h2>Just blocked</h2></div>
+      <ul id="recentlist" class="items"></ul>
+    </div>
   </section>
 
-  <section class="card">
-    <div class="row"><h2 id="pickTitle">Choose the Wi-Fi to share</h2><button id="rescan" class="link">Scan</button></div>
-    <ul id="list"><li class="empty">Scanning…</li></ul>
-    <form id="form" class="hidden" autocomplete="off">
-      <div id="otherBox" class="hidden">
-        <label for="ssid">Network name</label>
-        <input id="ssid" maxlength="32" autocapitalize="none" spellcheck="false">
-      </div>
-      <div id="pwBox">
-        <label for="pw">Password for <span id="pwFor"></span></label>
-        <div class="pw"><input id="pw" type="password" maxlength="64" autocapitalize="none" spellcheck="false"><button type="button" id="show">Show</button></div>
-      </div>
-      <button id="go" class="primary" type="submit">Connect</button>
-      <div id="msg" class="msg" role="status"></div>
-    </form>
+  <!-- Devices --------------------------------------------------------->
+  <section id="tab-devices" class="hidden">
+    <div class="card">
+      <div class="row"><h2>Devices</h2><span id="devcount" class="count"></span></div>
+      <div id="devlist"></div>
+    </div>
   </section>
 
-  <button id="forget" class="danger hidden">Forget saved network</button>
+  <!-- Allow-list ------------------------------------------------------>
+  <section id="tab-allow" class="hidden">
+    <div class="card">
+      <div class="row"><h2>Allow-list</h2><span id="allowcount" class="count"></span></div>
+      <div class="meta">Domains here (and their subdomains) are never blocked, by the lists or the AI.</div>
+      <form id="allowform" class="addrow" autocomplete="off">
+        <input id="allowinput" placeholder="example.com or a link" autocapitalize="none" spellcheck="false">
+        <button class="ghost" type="submit">Allow</button>
+      </form>
+      <div id="allowmsg" class="msg" role="status"></div>
+      <ul id="allowlist" class="items"></ul>
+    </div>
+  </section>
+
+  <!-- Wi-Fi / setup --------------------------------------------------->
+  <section id="tab-wifi" class="hidden">
+    <div class="card">
+      <div class="row"><h2 id="pickTitle">Choose the Wi-Fi to share</h2><button id="rescan" class="link">Scan</button></div>
+      <ul id="netlist" class="nets"><li class="empty">Scanning...</li></ul>
+      <form id="form" class="hidden" autocomplete="off">
+        <div id="otherBox" class="hidden">
+          <label for="ssid">Network name</label>
+          <input id="ssid" maxlength="32" autocapitalize="none" spellcheck="false">
+        </div>
+        <div id="pwBox">
+          <label for="pw">Password for <span id="pwFor"></span></label>
+          <div class="pw"><input id="pw" type="password" maxlength="64" autocapitalize="none" spellcheck="false"><button type="button" id="show">Show</button></div>
+        </div>
+        <button id="go" class="primary" type="submit">Connect</button>
+        <div id="msg" class="msg" role="status"></div>
+      </form>
+    </div>
+    <button id="forget" class="danger hidden">Forget saved network</button>
+  </section>
 </main>
+<div id="toast" class="toast hidden" role="status"><span id="toasttext"></span><button id="toastundo">Undo</button></div>
+
 <script>
 const $ = id => document.getElementById(id);
-let chosen = null;      // {ssid, secure} or {other:true}
-let watching = null;    // ssid we are waiting on after Connect
+const fmt = n => Number(n).toLocaleString();
+let chosen = null, watching = null, configured = null, tab = null, lastStatus = null;
 
-function setMsg(text, kind) { const m = $('msg'); m.textContent = text || ''; m.className = 'msg ' + (kind || ''); }
+// ---- small helpers ----------------------------------------------------
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+async function getJSON(url) { const r = await fetch(url, {cache: 'no-store'}); return r.json(); }
+async function post(url, data) {
+  const r = await fetch(url, {method: 'POST', body: new URLSearchParams(data)});
+  return r.json();
+}
+let toastTimer = null, toastUndo = null;
+function toast(text, undo) {
+  $('toasttext').textContent = text;
+  $('toastundo').classList.toggle('hidden', !undo);
+  toastUndo = undo;
+  $('toast').classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 5000);
+}
+$('toastundo').onclick = async () => { $('toast').classList.add('hidden'); if (toastUndo) await toastUndo(); refreshTab(); };
 
-function bars(rssi) {
-  const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
-  const w = document.createElement('span'); w.className = 'bars';
-  for (let i = 1; i <= 4; i++) { const b = document.createElement('i'); b.style.height = (3 + i * 3) + 'px'; if (i <= n) b.className = 'on'; w.appendChild(b); }
-  return w;
+async function allow(domain) {
+  const j = await post('/api/allow', {action: 'add', domain});
+  if (!j.ok) { toast(j.error); return; }
+  toast('Allowed ' + domain, async () => { await post('/api/allow', {action: 'remove', domain}); });
+  refreshTab();
 }
 
+// ---- tabs -------------------------------------------------------------
+function showTab(name) {
+  if (!configured) name = 'wifi';
+  tab = name;
+  for (const t of ['overview', 'devices', 'allow', 'wifi']) {
+    $('tab-' + t).classList.toggle('hidden', t !== name && !(t === 'overview' && !configured));
+  }
+  document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.dataset.tab === name));
+  refreshTab();
+}
+window.addEventListener('hashchange', () => showTab(location.hash.slice(1) || 'overview'));
+
+function refreshTab() {
+  if (tab === 'overview') loadTop();
+  else if (tab === 'devices') loadDevices();
+  else if (tab === 'allow') loadAllow();
+}
+setInterval(refreshTab, 5000);
+
+// ---- status (always) --------------------------------------------------
 function renderStatus(s) {
+  lastStatus = s;
+  const wasConfigured = configured;
+  configured = s.configured;
+  $('tabs').classList.toggle('hidden', !configured);
+  if (wasConfigured !== configured) showTab(configured ? (location.hash.slice(1) || 'overview') : 'wifi');
+
+  const paused = s.paused_s > 0;
+  let pc = 'dot', pw = 'Setup';
+  if (paused) { pc = 'dot warn'; pw = 'Paused'; }
+  else if (s.connected) { pc = 'dot ok'; pw = 'Blocking'; }
+  else if (s.attempt === 'pending') { pc = 'dot warn'; pw = 'Connecting'; }
+  else if (s.configured) { pc = 'dot bad'; pw = 'Offline'; }
+  $('pdot').className = pc; $('pword').textContent = pw;
+
   const dot = $('dot'), head = $('headline'), det = $('detail');
   if (s.connected) {
-    dot.className = 'dot ok'; head.textContent = 'Blocking ads on “' + s.ssid + '”';
-    det.textContent = 'Uplink ' + s.ip + ' · signal ' + s.rssi + ' dBm';
+    dot.className = paused ? 'dot warn' : 'dot ok';
+    head.textContent = (paused ? 'Paused on “' : 'Blocking ads on “') + s.ssid + '”';
+    det.textContent = 'Uplink ' + s.ip + ' · signal ' + s.rssi + ' dBm · ' + s.clients + ' device' + (s.clients === 1 ? '' : 's');
   } else if (s.attempt === 'pending') {
-    dot.className = 'dot warn'; head.textContent = 'Connecting to “' + s.attempt_ssid + '”…';
-    det.textContent = '';
+    dot.className = 'dot warn'; head.textContent = 'Connecting to “' + s.attempt_ssid + '”...'; det.textContent = '';
   } else if (s.configured) {
     dot.className = 'dot bad'; head.textContent = 'Can’t reach “' + s.ssid + '”';
-    det.textContent = 'Still retrying. Pick a network below to switch.';
+    det.textContent = 'Still retrying. Switch networks on the Wi-Fi tab.';
   } else {
     dot.className = 'dot'; head.textContent = 'Not set up yet';
     det.textContent = 'Pick the Wi-Fi PocketHole should join. Your router settings stay unchanged.';
   }
-  const showStats = s.queries > 0 && !s.captive;
-  $('stats').classList.toggle('hidden', !showStats);
-  $('q').textContent = s.queries.toLocaleString();
-  $('bl').textContent = s.blocked.toLocaleString();
+  $('stats').classList.toggle('hidden', !(s.queries > 0 && !s.captive));
+  $('q').textContent = fmt(s.queries);
+  $('bl').textContent = fmt(s.blocked);
   $('pct').textContent = (s.queries ? Math.round(100 * s.blocked / s.queries) : 0) + '%';
-  if (s.list) {
-    $('listinfo').textContent = s.list.count.toLocaleString() + ' ad & tracker domains on the list' +
+  if (s.list) $('listinfo').textContent = fmt(s.list.count) + ' ad & tracker domains on the list' +
       (s.list.flash ? ' · updated ' + new Date(s.list.built * 1000).toLocaleDateString() : ' (built-in starter list)');
-  }
   if (s.bypass) {
-    const b = s.bypass, caught = b.redirected + b.dot + b.doh_ip + b.doh_name;
-    $('bypassinfo').textContent = caught
-      ? 'Bypass attempts caught: ' + [
-          b.redirected && b.redirected.toLocaleString() + ' hard-coded DNS',
-          (b.dot + b.doh_ip + b.doh_name) && (b.dot + b.doh_ip + b.doh_name).toLocaleString() + ' encrypted DNS',
-        ].filter(Boolean).join(', ')
+    const b = s.bypass, enc = b.dot + b.doh_ip + b.doh_name, caught = b.redirected + enc;
+    $('bypassinfo').textContent = caught ? 'Bypass attempts caught: ' + [
+      b.redirected && fmt(b.redirected) + ' hard-coded DNS', enc && fmt(enc) + ' encrypted DNS'].filter(Boolean).join(', ')
       : 'Bypass protection on';
   }
-  if (s.ai) {
-    $('aiinfo').textContent = !s.ai.ready ? 'AI classifier off'
-      : (s.ai.blocked || s.ai.flagged)
-        ? 'AI caught ' + s.ai.blocked.toLocaleString() + ' new ad domains, flagged ' +
-          s.ai.flagged.toLocaleString() + ' (' + s.ai.us + ' \u00b5s per check)'
-        : 'AI classifier on (' + s.ai.us + ' \u00b5s per check)';
-  }
+  if (s.ai) $('aiinfo').textContent = !s.ai.ready ? 'AI classifier off'
+      : (s.ai.blocked || s.ai.flagged) ? 'AI caught ' + fmt(s.ai.blocked) + ' new ad domains, flagged ' + fmt(s.ai.flagged) + ' (' + s.ai.us + ' µs per check)'
+      : 'AI classifier on (' + s.ai.us + ' µs per check)';
+
+  // Pause card
+  $('pausecard').classList.toggle('hidden', !s.connected && !paused);
+  $('pausebtns').classList.toggle('hidden', paused);
+  $('resume').classList.toggle('hidden', !paused);
+  $('pausetitle').textContent = paused ? 'Blocking is paused' : 'Pause blocking';
+  $('pausetext').textContent = paused
+    ? 'Everything is let through for another ' + Math.floor(s.paused_s / 60) + ':' + String(s.paused_s % 60).padStart(2, '0') + '.'
+    : 'Something not loading? Let everything through for a while.';
+
+  // Wi-Fi tab
   $('pickTitle').textContent = s.configured ? 'Switch network' : 'Choose the Wi-Fi to share';
   $('forget').classList.toggle('hidden', !s.configured);
-
   if (watching && s.attempt_ssid === watching) {
     if (s.attempt === 'ok' && s.connected) {
       setMsg('Connected. Ads are now blocked for every device on this network.', 'ok');
       $('go').disabled = false; watching = null;
     } else if (s.attempt === 'failed') {
-      setMsg(s.error || 'Could not connect.', 'bad');
-      $('go').disabled = false; watching = null;
+      setMsg(s.error || 'Could not connect.', 'bad'); $('go').disabled = false; watching = null;
     }
   }
 }
 
 async function poll() {
-  try {
-    const r = await fetch('/api/status', {cache: 'no-store'});
-    renderStatus(await r.json());
-  } catch (e) {
-    if (watching) setMsg('Reconnecting to PocketHole… your phone may drop off for a moment.');
-  }
-  setTimeout(poll, watching ? 1000 : 4000);
+  try { renderStatus(await getJSON('/api/status')); }
+  catch (e) { if (watching) setMsg('Reconnecting to PocketHole... your phone may drop off for a moment.'); }
+  setTimeout(poll, watching ? 1000 : 3000);
 }
 
+document.querySelectorAll('[data-pause]').forEach(b => b.onclick = async () => {
+  await post('/api/pause', {minutes: b.dataset.pause}); poll();
+});
+$('resume').onclick = async () => { await post('/api/pause', {minutes: 0}); };
+
+// ---- overview lists ---------------------------------------------------
+function domainRow(domain, right, tagText, tagCls) {
+  const li = el('li');
+  li.appendChild(el('span', 'name', domain));
+  if (tagText) li.appendChild(el('span', 'tag ' + (tagCls || ''), tagText));
+  if (right !== undefined) li.appendChild(el('span', 'count', right));
+  const b = el('button', 'mini', 'Allow');
+  b.onclick = () => allow(domain);
+  li.appendChild(b);
+  return li;
+}
+async function loadTop() {
+  if (!configured) return;
+  try {
+    const j = await getJSON('/api/top');
+    const top = $('toplist'); top.replaceChildren();
+    j.top.slice(0, 10).forEach(t => top.appendChild(domainRow(t.d, fmt(t.n))));
+    $('topcard').classList.toggle('hidden', !j.top.length);
+    const rec = $('recentlist'); rec.replaceChildren();
+    const tags = {ai_block: ['AI', 'ai'], ai_flag: ['AI?', 'flag']};
+    j.recent.forEach(r => { const t = tags[r.kind] || []; rec.appendChild(domainRow(r.d, undefined, t[0], t[1])); });
+    $('recentcard').classList.toggle('hidden', !j.recent.length);
+  } catch (e) {}
+}
+
+// ---- devices ----------------------------------------------------------
+function ago(now, t) {
+  if (!t) return 'no lookups yet';
+  const s = now - t;
+  return s < 60 ? 'active now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : Math.floor(s / 3600) + ' h ago';
+}
+async function loadDevices() {
+  try {
+    const j = await getJSON('/api/devices');
+    const list = $('devlist'); list.replaceChildren();
+    const devs = j.devices.sort((a, b) => (b.online - a.online) || (b.queries - a.queries));
+    $('devcount').textContent = devs.filter(d => d.online).length + ' online';
+    if (!devs.length) list.appendChild(el('div', 'empty', 'No devices yet. Join the PocketHole Wi-Fi to see them here.'));
+    for (const d of devs) {
+      const box = el('div', 'dev');
+      const top = el('div', 'row');
+      top.appendChild(el('div', d.online ? 'dot ok' : 'dot'));
+      top.appendChild(el('div', 'name big', d.name || (d.mac ? 'Device ' + d.mac.slice(-5) : d.ip)));
+      if (d.mac) {
+        const b = el('button', 'mini', 'Rename');
+        b.onclick = async () => {
+          const n = prompt('Name for this device', d.name || '');
+          if (n === null) return;
+          const r = await post('/api/device', {mac: d.mac, name: n.trim()});
+          if (!r.ok) toast(r.error); loadDevices();
+        };
+        top.appendChild(b);
+      }
+      box.appendChild(top);
+      box.appendChild(el('div', 'sub', [d.ip, d.mac, d.online ? d.rssi + ' dBm' : 'offline', ago(j.now, d.last)].filter(Boolean).join(' · ')));
+      const pct = d.queries ? Math.round(100 * d.blocked / d.queries) : 0;
+      const nums = el('div', 'nums');
+      for (const [v, l] of [[fmt(d.queries), ' lookups'], [fmt(d.blocked), ' blocked'], [pct + '%', '']]) {
+        const s = el('span'); s.appendChild(el('b', '', v)); s.appendChild(document.createTextNode(l)); nums.appendChild(s);
+      }
+      box.appendChild(nums);
+      const bar = el('div', 'bar'); const fill = el('i'); fill.style.width = pct + '%'; bar.appendChild(fill); box.appendChild(bar);
+      if (d.top.length) {
+        const det = el('details'); det.appendChild(el('summary', '', 'Most blocked for this device'));
+        const ul = el('ul', 'items'); d.top.forEach(t => ul.appendChild(domainRow(t.d, fmt(t.n))));
+        det.appendChild(ul); box.appendChild(det);
+      }
+      list.appendChild(box);
+    }
+  } catch (e) {}
+}
+
+// ---- allow-list -------------------------------------------------------
+async function loadAllow() {
+  try {
+    const j = await getJSON('/api/allow');
+    $('allowcount').textContent = j.domains.length + ' / ' + j.max;
+    const ul = $('allowlist'); ul.replaceChildren();
+    if (!j.domains.length) ul.appendChild(el('li', 'empty', 'Nothing allowed yet.'));
+    for (const d of j.domains) {
+      const li = el('li'); li.appendChild(el('span', 'name', d));
+      const b = el('button', 'mini', 'Remove');
+      b.onclick = async () => {
+        const r = await post('/api/allow', {action: 'remove', domain: d});
+        if (r.ok) toast('Removed ' + d, async () => { await post('/api/allow', {action: 'add', domain: d}); });
+        loadAllow();
+      };
+      li.appendChild(b); ul.appendChild(li);
+    }
+  } catch (e) {}
+}
+$('allowform').onsubmit = async ev => {
+  ev.preventDefault();
+  const v = $('allowinput').value.trim();
+  if (!v) return;
+  const j = await post('/api/allow', {action: 'add', domain: v});
+  const m = $('allowmsg');
+  m.textContent = j.ok ? '' : j.error; m.className = 'msg ' + (j.ok ? '' : 'bad');
+  if (j.ok) $('allowinput').value = '';
+  loadAllow();
+};
+
+// ---- Wi-Fi setup ------------------------------------------------------
+function setMsg(text, kind) { const m = $('msg'); m.textContent = text || ''; m.className = 'msg ' + (kind || ''); }
+function bars(rssi) {
+  const n = rssi >= -55 ? 4 : rssi >= -67 ? 3 : rssi >= -78 ? 2 : 1;
+  const w = el('span', 'bars');
+  for (let i = 1; i <= 4; i++) { const b = el('i', i <= n ? 'on' : ''); b.style.height = (3 + i * 3) + 'px'; w.appendChild(b); }
+  return w;
+}
 function choose(net, btn) {
   chosen = net;
-  document.querySelectorAll('#list button').forEach(b => b.setAttribute('aria-pressed', b === btn));
+  document.querySelectorAll('#netlist button').forEach(b => b.setAttribute('aria-pressed', b === btn));
   $('form').classList.remove('hidden');
   $('otherBox').classList.toggle('hidden', !net.other);
   $('pwBox').classList.toggle('hidden', !net.other && !net.secure);
@@ -174,59 +413,48 @@ function choose(net, btn) {
   $('pw').value = ''; setMsg('');
   (net.other ? $('ssid') : net.secure ? $('pw') : $('go')).focus();
 }
-
-function addRow(list, label, tag, onClick, opts) {
-  const li = document.createElement('li'), b = document.createElement('button');
-  b.type = 'button';
-  const name = document.createElement('span'); name.className = 'name'; name.textContent = label;
-  b.appendChild(name);
-  if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = tag; b.appendChild(t); }
+function addNet(list, label, tag, onClick, opts) {
+  const li = el('li'), b = el('button'); b.type = 'button';
+  b.appendChild(el('span', 'name', label));
+  if (tag) b.appendChild(el('span', 'count', tag));
   if (opts && opts.rssi !== undefined) b.appendChild(bars(opts.rssi));
   if (opts && opts.disabled) b.disabled = true; else b.onclick = () => onClick(b);
   li.appendChild(b); list.appendChild(li);
 }
-
 async function scan() {
-  const list = $('list'); $('rescan').disabled = true;
-  list.innerHTML = '<li class="empty">Scanning…</li>';
+  const list = $('netlist'); $('rescan').disabled = true;
+  list.replaceChildren(el('li', 'empty', 'Scanning...'));
   try {
-    const r = await fetch('/api/scan', {cache: 'no-store'});
-    const j = await r.json();
-    list.innerHTML = '';
+    const j = await getJSON('/api/scan');
+    list.replaceChildren();
     if (!j.ok) throw new Error(j.error);
-    if (!j.networks.length) list.innerHTML = '<li class="empty">No networks found.</li>';
+    if (!j.networks.length) list.appendChild(el('li', 'empty', 'No networks found.'));
     for (const n of j.networks) {
-      if (n.enterprise) addRow(list, n.ssid, 'enterprise · not supported', null, {rssi: n.rssi, disabled: true});
-      else addRow(list, n.ssid, n.secure ? '🔒' : 'open', b => choose(n, b), {rssi: n.rssi});
+      if (n.enterprise) addNet(list, n.ssid, 'enterprise · not supported', null, {rssi: n.rssi, disabled: true});
+      else addNet(list, n.ssid, n.secure ? '\u{1F512}' : 'open', b => choose(n, b), {rssi: n.rssi});
     }
-  } catch (e) {
-    list.innerHTML = '<li class="empty">Scan failed. Tap Scan to try again.</li>';
-  }
-  addRow(list, 'Other network…', '', b => choose({other: true}, b));
+  } catch (e) { list.replaceChildren(el('li', 'empty', 'Scan failed. Tap Scan to try again.')); }
+  addNet(list, 'Other network...', '', b => choose({other: true}, b));
   $('rescan').disabled = false;
 }
-
 $('form').onsubmit = async ev => {
   ev.preventDefault();
-  const ssid = chosen.other ? $('ssid').value : chosen.ssid;
-  const pw = $('pw').value;
+  const ssid = chosen.other ? $('ssid').value : chosen.ssid, pw = $('pw').value;
   if (!ssid) { setMsg('Enter the network name.', 'bad'); return; }
   if (pw && pw.length < 8) { setMsg('Wi-Fi passwords are at least 8 characters.', 'bad'); return; }
-  $('go').disabled = true; setMsg('Connecting… this takes up to 30 seconds.');
+  $('go').disabled = true; setMsg('Connecting... this takes up to 30 seconds.');
   try {
-    const r = await fetch('/api/connect', {method: 'POST', body: new URLSearchParams({ssid, password: pw})});
-    const j = await r.json();
+    const j = await post('/api/connect', {ssid, password: pw});
     if (!j.ok) { setMsg(j.error, 'bad'); $('go').disabled = false; return; }
     watching = ssid;
   } catch (e) { setMsg('Could not reach PocketHole.', 'bad'); $('go').disabled = false; }
 };
-
-$('show').onclick = () => { const p = $('pw'); const t = p.type === 'password'; p.type = t ? 'text' : 'password'; $('show').textContent = t ? 'Hide' : 'Show'; };
+$('show').onclick = () => { const p = $('pw'), t = p.type === 'password'; p.type = t ? 'text' : 'password'; $('show').textContent = t ? 'Hide' : 'Show'; };
 $('rescan').onclick = scan;
 $('forget').onclick = async () => {
   if (!confirm('Forget the saved network? PocketHole will restart in setup mode.')) return;
   try { await fetch('/api/forget', {method: 'POST'}); } catch (e) {}
-  $('headline').textContent = 'Restarting…'; $('detail').textContent = 'Rejoin the PocketHole Wi-Fi in a few seconds.';
+  $('headline').textContent = 'Restarting...'; $('detail').textContent = 'Rejoin the PocketHole Wi-Fi in a few seconds.';
 };
 
 poll(); scan();

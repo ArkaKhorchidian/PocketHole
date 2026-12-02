@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "devstats.h"
 #include "hashset.h"
 
 typedef struct {
@@ -16,21 +17,31 @@ typedef struct {
     uint32_t doh_names;    // DoH resolver hostnames sinkholed (also in `blocked`)
     uint32_t ai_blocked;   // blocked by the classifier (also in `blocked`)
     uint32_t ai_flagged;   // classifier suspicious but still resolved
+    uint32_t paused;       // would have been blocked, let through while paused
 } dns_proxy_stats_t;
 
 typedef struct {
     const hashset_t *blocklist;  // must stay valid
-    const hashset_t *allowlist;  // must stay valid
+    const hashset_t *allowlist;  // initial allow-list; see dns_proxy_set_allowlist()
     const hashset_t *canary;     // NXDOMAIN answers; may be NULL
     const hashset_t *doh_names;  // DoH hostnames to sinkhole; may be NULL
     // While this returns true every A query is answered with portal_ip.
     bool (*captive_active)(void);
+    // While this returns true nothing is blocked (opt-out canaries still apply).
+    bool (*paused)(void);
     uint32_t portal_ip;          // network byte order
 } dns_proxy_config_t;
 
 esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg);
 
 void dns_proxy_get_stats(dns_proxy_stats_t *out);
+
+// Swap in a new allow-list (takes effect on the next query). Returns the
+// previous one, which the caller may free once this returns.
+const hashset_t *dns_proxy_set_allowlist(const hashset_t *allow);
+
+// Copy of the per-device statistics.
+void dns_proxy_devstats_snapshot(devstats_t *out);
 
 #define DNS_RECENT_MAX      8
 #define DNS_RECENT_NAME_LEN 64  // longer names are truncated with "..."

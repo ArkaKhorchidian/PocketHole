@@ -12,6 +12,7 @@
 #include "bypass.h"
 #include "bypass_domains.h"
 #include "default_blocklist.h"
+#include "devstats.h"
 #include "mlfeat.h"
 #include "mlfile.h"
 #include "dns_msg.h"
@@ -661,6 +662,79 @@ static void test_real_model(const char *path)
     free(img);
 }
 
+static void test_domain_normalize(void)
+{
+    char d[64];
+    CHECK(domain_normalize("Ads.Example.com", d, sizeof(d)) && strcmp(d, "ads.example.com") == 0);
+    CHECK(domain_normalize("https://www.Example.com:8443/path?q=1", d, sizeof(d)) &&
+          strcmp(d, "www.example.com") == 0);
+    CHECK(domain_normalize("*.example.com.", d, sizeof(d)) && strcmp(d, "example.com") == 0);
+    CHECK(domain_normalize("  example.co.uk\n", d, sizeof(d)) && strcmp(d, "example.co.uk") == 0);
+    CHECK(!domain_normalize("localhost", d, sizeof(d)));
+    CHECK(!domain_normalize("a..b", d, sizeof(d)));
+    CHECK(!domain_normalize(".example.com", d, sizeof(d)));
+    CHECK(!domain_normalize("exa mple.com", d, sizeof(d)) || strcmp(d, "exa") != 0);
+    CHECK(!domain_normalize("<script>.com", d, sizeof(d)));
+    CHECK(!domain_normalize("", d, sizeof(d)));
+    char tiny[8];
+    CHECK(!domain_normalize("example.com", tiny, sizeof(tiny)));
+}
+
+static void test_devstats(void)
+{
+    static devstats_t s;
+    devstats_init(&s);
+    const uint32_t phone = ip4(192, 168, 44, 10), tv = ip4(192, 168, 44, 11);
+
+    for (int i = 0; i < 5; i++) devstats_record(&s, phone, NULL, 100);
+    for (int i = 0; i < 3; i++) devstats_record(&s, phone, "ads.example.com", 101);
+    devstats_record(&s, phone, "pixel.example.net", 102);
+    for (int i = 0; i < 4; i++) devstats_record(&s, tv, "ads.example.com", 103);
+
+    const devstats_device_t *p = devstats_find(&s, phone);
+    CHECK(p && p->queries == 9 && p->blocked == 4 && p->last_seen_s == 102);
+    devstats_top_t top[DEVSTATS_DEVICE_TOP];
+    memcpy(top, p->top, sizeof(top));
+    CHECK(devstats_sort_top(top, DEVSTATS_DEVICE_TOP) == 2);
+    CHECK(strcmp(top[0].name, "ads.example.com") == 0 && top[0].count == 3);
+
+    devstats_top_t g[DEVSTATS_GLOBAL_TOP];
+    memcpy(g, s.global, sizeof(g));
+    CHECK(devstats_sort_top(g, DEVSTATS_GLOBAL_TOP) == 2);
+    CHECK(strcmp(g[0].name, "ads.example.com") == 0 && g[0].count == 7);
+    CHECK(!devstats_find(&s, ip4(192, 168, 44, 99)));
+
+    // Space-Saving: a heavy hitter survives a flood of one-off names.
+    devstats_init(&s);
+    char name[32];
+    for (int i = 0; i < 500; i++) {
+        snprintf(name, sizeof(name), "rare%d.example", i);
+        devstats_record(&s, phone, name, 200);
+        if (i % 3 == 0) devstats_record(&s, phone, "heavy.tracker.com", 200);
+    }
+    memcpy(top, devstats_find(&s, phone)->top, sizeof(top));
+    devstats_sort_top(top, DEVSTATS_DEVICE_TOP);
+    CHECK(strcmp(top[0].name, "heavy.tracker.com") == 0 && top[0].count >= 167);
+
+    // Full table: the least recently seen device is evicted.
+    devstats_init(&s);
+    for (uint8_t i = 0; i < DEVSTATS_MAX_DEVICES; i++) {
+        devstats_record(&s, ip4(10, 0, 0, i), NULL, 1000u + i);
+    }
+    devstats_record(&s, ip4(10, 0, 0, 0), NULL, 2000);   // refresh the first
+    devstats_record(&s, ip4(10, 0, 0, 200), NULL, 2001); // newcomer
+    CHECK(devstats_find(&s, ip4(10, 0, 0, 0)) != NULL);
+    CHECK(devstats_find(&s, ip4(10, 0, 0, 1)) == NULL);  // oldest went
+    CHECK(devstats_find(&s, ip4(10, 0, 0, 200)) != NULL);
+
+    // Long names are truncated, not overflowed.
+    char longname[200];
+    memset(longname, 'a', sizeof(longname) - 1);
+    longname[sizeof(longname) - 1] = '\0';
+    devstats_record(&s, phone, longname, 3000);
+    CHECK(strlen(devstats_find(&s, phone)->top[0].name) == DEVSTATS_NAME_LEN - 1);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -675,6 +749,8 @@ int main(int argc, char **argv)
     test_bypass();
     test_bypass_dns();
     test_mlfile();
+    test_devstats();
+    test_domain_normalize();
     if (argc > 1) {
         test_built_image(argv[1]);
     }

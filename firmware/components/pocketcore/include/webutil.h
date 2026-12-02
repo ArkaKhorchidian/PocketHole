@@ -20,6 +20,11 @@ bool form_get_field(const char *body, const char *key, char *out, size_t out_sz)
 // NUL-terminated).
 bool json_escape(const char *in, size_t len, char *out, size_t out_sz);
 
+// Turn user input ("https://Ads.Example.com:443/x", "*.example.com.") into
+// a bare lowercase domain ("ads.example.com"). Returns false unless the
+// result is a valid name with at least two labels that fits in out_sz.
+bool domain_normalize(const char *in, char *out, size_t out_sz);
+
 #ifdef __cplusplus
 }
 #endif

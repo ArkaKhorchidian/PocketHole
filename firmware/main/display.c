@@ -5,6 +5,7 @@
 
 #include "blocklist_store.h"
 #include "classifier.h"
+#include "controls.h"
 #include "bsp/esp-bsp.h"
 #include "dns_proxy.h"
 #include "esp_log.h"
@@ -77,6 +78,7 @@ static void fill_model(ui_model_t *m)
     m->ai_ready = classifier_ready();
     m->ai_blocked = ds.ai_blocked;
     m->ai_flagged = ds.ai_flagged;
+    m->paused_s = controls_pause_remaining_s();
 }
 
 // Runs in the LVGL task with the display lock held.
@@ -103,6 +105,8 @@ esp_err_t display_start(void)
         return ESP_ERR_TIMEOUT;
     }
     ui_create(disp);
+    static const ui_actions_t actions = {.pause = controls_pause};
+    ui_set_actions(&actions);
     fill_model(&s_model);
     ui_update(&s_model);
     lv_timer_create(on_refresh, REFRESH_MS, NULL);

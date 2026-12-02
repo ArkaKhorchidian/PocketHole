@@ -13,11 +13,13 @@
 
 #include "classifier.h"
 #include "dns_msg.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif_ip_addr.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
@@ -40,6 +42,12 @@ typedef struct {
 } pending_t;
 
 static dns_proxy_config_t s_cfg;
+// Allow-list and device stats are changed/read from other tasks (portal,
+// display) while the DNS task uses them.
+static const hashset_t *s_allow;
+static SemaphoreHandle_t s_allow_mux;
+static devstats_t *s_devstats;
+static SemaphoreHandle_t s_dev_mux;
 static dns_proxy_stats_t s_stats;
 static pending_t s_pending[PENDING_SLOTS];
 
@@ -161,7 +169,10 @@ static verdict_t classify(const char *name)
     if (s_cfg.canary && hashset_matches(s_cfg.canary, name)) {
         return VERDICT_NXDOMAIN;
     }
-    if (hashset_matches(s_cfg.allowlist, name)) {
+    xSemaphoreTake(s_allow_mux, portMAX_DELAY);
+    bool allowed = s_allow && hashset_matches(s_allow, name);
+    xSemaphoreGive(s_allow_mux);
+    if (allowed) {
         return VERDICT_ALLOWED;
     }
     if (s_cfg.doh_names && hashset_matches(s_cfg.doh_names, name)) {
@@ -170,9 +181,40 @@ static verdict_t classify(const char *name)
     return hashset_matches(s_cfg.blocklist, name) ? VERDICT_BLOCK : VERDICT_FORWARD;
 }
 
+static void account(uint32_t ip, const char *blocked_name)
+{
+    if (!s_devstats) {
+        return;
+    }
+    xSemaphoreTake(s_dev_mux, portMAX_DELAY);
+    devstats_record(s_devstats, ip, blocked_name, (uint32_t)(esp_timer_get_time() / 1000000));
+    xSemaphoreGive(s_dev_mux);
+}
+
+const hashset_t *dns_proxy_set_allowlist(const hashset_t *allow)
+{
+    xSemaphoreTake(s_allow_mux, portMAX_DELAY);
+    const hashset_t *old = s_allow;
+    s_allow = allow;
+    xSemaphoreGive(s_allow_mux);
+    return old;
+}
+
+void dns_proxy_devstats_snapshot(devstats_t *out)
+{
+    if (!s_devstats) {
+        devstats_init(out);
+        return;
+    }
+    xSemaphoreTake(s_dev_mux, portMAX_DELAY);
+    *out = *s_devstats;
+    xSemaphoreGive(s_dev_mux);
+}
+
 static void handle_client_query(int srv, int up, uint8_t *buf, int len,
                                 struct sockaddr_in *from)
 {
+    const uint32_t ip = from->sin_addr.s_addr;
     static uint8_t resp[DNS_BUF_SIZE];
     dns_query_t q;
     s_stats.queries++;
@@ -191,6 +233,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
             sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
         }
         s_stats.captive++;
+        account(ip, NULL);
         ESP_LOGD(TAG, "CAPTIVE %s (type %u)", q.qname, q.qtype);
         return;
     }
@@ -202,12 +245,19 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
             sendto(srv, resp, n, 0, (struct sockaddr *)from, sizeof(*from));
         }
         s_stats.canary++;
+        account(ip, NULL);
         ESP_LOGI(TAG, "NXDOMAIN %s (opt-out signal)", q.qname);
         return;
     }
+    // Paused from the dashboard or the screen: let everything through.
+    bool paused = s_cfg.paused && s_cfg.paused();
+    if (paused && (v == VERDICT_BLOCK || v == VERDICT_BLOCK_DOH)) {
+        s_stats.paused++;
+        v = VERDICT_ALLOWED;
+    }
     // Not on any list: ask the classifier about new ad/tracking domains.
     dns_recent_kind_t kind = DNS_RECENT_LIST;
-    if (v == VERDICT_FORWARD) {
+    if (v == VERDICT_FORWARD && !paused) {
         float p;
         classifier_verdict_t ai = classifier_check(q.qname, &p);
         if (ai == CLASSIFIER_BLOCK) {
@@ -232,6 +282,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
             s_stats.doh_names++;
         }
         remember_blocked(q.qname, kind);
+        account(ip, q.qname);
         if (kind == DNS_RECENT_LIST) {
             ESP_LOGI(TAG, "BLOCK %s (type %u) from " IPSTR, q.qname, q.qtype,
                      IP2STR((esp_ip4_addr_t *)&from->sin_addr.s_addr));
@@ -239,6 +290,7 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
         return;
     }
 
+    account(ip, NULL);
     pending_t *p = alloc_pending();
     if (!p) {
         s_stats.dropped++;
@@ -332,7 +384,7 @@ static void dns_task(void *arg)
     }
     ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
              CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)s_cfg.blocklist->count,
-             (unsigned)s_cfg.allowlist->count);
+             (unsigned)(s_allow ? s_allow->count : 0));
 
     int maxfd = (srv > up ? srv : up) + 1;
     for (;;) {
@@ -364,6 +416,17 @@ static void dns_task(void *arg)
 esp_err_t dns_proxy_start(const dns_proxy_config_t *cfg)
 {
     s_cfg = *cfg;
+    s_allow_mux = xSemaphoreCreateMutex();
+    s_dev_mux = xSemaphoreCreateMutex();
+    s_allow = cfg->allowlist;
+    // ~11 KB: keep it out of internal RAM.
+    s_devstats = heap_caps_malloc(sizeof(devstats_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_devstats) {
+        s_devstats = malloc(sizeof(devstats_t));
+    }
+    if (s_devstats) {
+        devstats_init(s_devstats);
+    }
     // 8 KB: TFLite Micro inference runs on this task.
     BaseType_t ok = xTaskCreate(dns_task, "dns_proxy", 8192, NULL, 5, NULL);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;

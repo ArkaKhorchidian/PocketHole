@@ -7,6 +7,7 @@
 // Milestone 4: AMOLED status screen (LVGL) on the Waveshare ESP32-S3 board.
 // Milestone 5: bypass protection (DNS redirect, DoT/DoH blocking, opt-out canaries).
 // Milestone 6: TinyML classifier for ad/tracking domains on no list.
+// Milestone 7: dashboard (per-device stats, editable allow-list, pause).
 
 #include <string.h>
 
@@ -14,6 +15,7 @@
 #include "bypass_domains.h"
 #include "bypass_guard.h"
 #include "classifier.h"
+#include "controls.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_event.h"
@@ -101,9 +103,11 @@ void app_main(void)
         .canary = s_canary.count ? &s_canary : NULL,
         .doh_names = s_doh_names.count ? &s_doh_names : NULL,
         .captive_active = wifi_bridge_captive_active,
+        .paused = controls_paused,
         .portal_ip = wifi_bridge_ap_ip(),
     };
     ESP_ERROR_CHECK(dns_proxy_start(&dns_cfg));
+    ESP_ERROR_CHECK(controls_init());  // saved allow-list replaces the empty one
     ESP_ERROR_CHECK(bypass_guard_start(wifi_bridge_ap_netif(), wifi_bridge_ap_ip()));
     ESP_ERROR_CHECK(portal_start());
     display_start();  // optional: blocking keeps working if the panel fails

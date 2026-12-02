@@ -1,5 +1,6 @@
 #include "portal.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,10 +8,14 @@
 #include "blocklist_store.h"
 #include "bypass_guard.h"
 #include "classifier.h"
+#include "controls.h"
+#include "devstats.h"
+#include "esp_heap_caps.h"
 #include "creds_store.h"
 #include "dns_proxy.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -103,7 +108,7 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"bypass\":{\"redirected\":%lu,\"dot\":%lu,\"doh_ip\":%lu,"
              "\"doh_name\":%lu,\"canary\":%lu},"
              "\"ai\":{\"ready\":%s,\"blocked\":%lu,\"flagged\":%lu,\"scored\":%lu,"
-             "\"us\":%lu}}",
+             "\"us\":%lu},\"paused_s\":%lu,\"clients\":%d}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -116,7 +121,8 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned long)bs.doh_rejected, (unsigned long)ds.doh_names,
              (unsigned long)ds.canary,
              ai.ready ? "true" : "false", (unsigned long)ds.ai_blocked,
-             (unsigned long)ds.ai_flagged, (unsigned long)ai.scored, (unsigned long)ai.last_us);
+             (unsigned long)ds.ai_flagged, (unsigned long)ai.scored, (unsigned long)ai.last_us,
+             (unsigned long)controls_pause_remaining_s(), st.clients);
     esp_err_t r = send_json(req, body);
     free(body);
     return r;
@@ -223,6 +229,298 @@ static esp_err_t handle_forget(httpd_req_t *req)
     return ESP_OK;
 }
 
+// ---- dashboard API ---------------------------------------------------------
+
+// Streams JSON in chunks, so large lists need no big buffer.
+typedef struct {
+    httpd_req_t *req;
+    size_t n;
+    char buf[512];
+} jw_t;
+
+static void jw_flush(jw_t *w)
+{
+    if (w->n) {
+        httpd_resp_send_chunk(w->req, w->buf, (ssize_t)w->n);
+        w->n = 0;
+    }
+}
+
+static void jw_raw(jw_t *w, const char *s)
+{
+    size_t len = strlen(s);
+    if (w->n + len > sizeof(w->buf)) {
+        jw_flush(w);
+    }
+    if (len > sizeof(w->buf)) {
+        httpd_resp_send_chunk(w->req, s, (ssize_t)len);
+        return;
+    }
+    memcpy(w->buf + w->n, s, len);
+    w->n += len;
+}
+
+static void jw_fmt(jw_t *w, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void jw_fmt(jw_t *w, const char *fmt, ...)
+{
+    char tmp[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    jw_raw(w, tmp);
+}
+
+// "string" with JSON escaping.
+static void jw_str(jw_t *w, const char *s)
+{
+    char esc[DEVSTATS_NAME_LEN * 6 + 3];
+    esc[0] = '"';
+    json_escape(s, strlen(s), esc + 1, sizeof(esc) - 2);
+    strcat(esc, "\"");
+    jw_raw(w, esc);
+}
+
+static void jw_begin(jw_t *w, httpd_req_t *req)
+{
+    w->req = req;
+    w->n = 0;
+    httpd_resp_set_type(req, "application/json");
+    set_no_cache(req);
+}
+
+static esp_err_t jw_end(jw_t *w)
+{
+    jw_flush(w);
+    return httpd_resp_send_chunk(w->req, NULL, 0);
+}
+
+static void jw_top(jw_t *w, devstats_top_t *top, int k)
+{
+    int n = devstats_sort_top(top, k);
+    jw_raw(w, "[");
+    for (int i = 0; i < n; i++) {
+        jw_raw(w, i ? ",{\"d\":" : "{\"d\":");
+        jw_str(w, top[i].name);
+        jw_fmt(w, ",\"n\":%lu}", (unsigned long)top[i].count);
+    }
+    jw_raw(w, "]");
+}
+
+static void ip_str(uint32_t ip, char out[16])
+{
+    const uint8_t *b = (const uint8_t *)&ip;
+    snprintf(out, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+}
+
+static devstats_t *snapshot(void)
+{
+    devstats_t *s = heap_caps_malloc(sizeof(*s), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s) {
+        s = malloc(sizeof(*s));
+    }
+    if (s) {
+        dns_proxy_devstats_snapshot(s);
+    }
+    return s;
+}
+
+// Devices seen by the DNS proxy, joined with the AP's station list (MACs)
+// via the DHCP leases, and the nicknames saved in NVS.
+static esp_err_t handle_devices(httpd_req_t *req)
+{
+    devstats_t *s = snapshot();
+    if (!s) {
+        return httpd_resp_send_500(req);
+    }
+    wifi_sta_list_t stas = {0};
+    esp_wifi_ap_get_sta_list(&stas);
+    esp_netif_pair_mac_ip_t pairs[ESP_WIFI_MAX_CONN_NUM];
+    int np = stas.num < ESP_WIFI_MAX_CONN_NUM ? stas.num : ESP_WIFI_MAX_CONN_NUM;
+    for (int i = 0; i < np; i++) {
+        memcpy(pairs[i].mac, stas.sta[i].mac, 6);
+        pairs[i].ip.addr = 0;
+    }
+    if (np) {
+        esp_netif_dhcps_get_clients_by_mac(wifi_bridge_ap_netif(), np, pairs);
+    }
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000000);
+
+    jw_t w;
+    jw_begin(&w, req);
+    jw_raw(&w, "{\"now\":");
+    jw_fmt(&w, "%lu,\"devices\":[", (unsigned long)now);
+    bool first = true;
+    bool listed[ESP_WIFI_MAX_CONN_NUM] = {0};
+    for (int i = 0; i < DEVSTATS_MAX_DEVICES; i++) {
+        devstats_device_t *d = &s->dev[i];
+        if (!d->used) {
+            continue;
+        }
+        const uint8_t *mac = NULL;
+        int8_t rssi = 0;
+        for (int j = 0; j < np; j++) {
+            if (pairs[j].ip.addr == d->ip) {
+                mac = pairs[j].mac;
+                rssi = stas.sta[j].rssi;
+                listed[j] = true;
+            }
+        }
+        char ip[16], macs[18] = "", name[CONTROLS_DEVICE_NAME_LEN] = "";
+        ip_str(d->ip, ip);
+        if (mac) {
+            snprintf(macs, sizeof(macs), MACSTR, MAC2STR(mac));
+            controls_get_device_name(mac, name, sizeof(name));
+        }
+        jw_raw(&w, first ? "{\"ip\":\"" : ",{\"ip\":\"");
+        first = false;
+        jw_raw(&w, ip);
+        jw_fmt(&w, "\",\"mac\":\"%s\",\"online\":%s,\"rssi\":%d,\"name\":", macs,
+               mac ? "true" : "false", rssi);
+        jw_str(&w, name);
+        jw_fmt(&w, ",\"queries\":%lu,\"blocked\":%lu,\"first\":%lu,\"last\":%lu,\"top\":",
+               (unsigned long)d->queries, (unsigned long)d->blocked,
+               (unsigned long)d->first_seen_s, (unsigned long)d->last_seen_s);
+        jw_top(&w, d->top, DEVSTATS_DEVICE_TOP);
+        jw_raw(&w, "}");
+    }
+    // Connected devices that haven't looked anything up yet.
+    for (int j = 0; j < np; j++) {
+        if (listed[j]) {
+            continue;
+        }
+        char ip[16], macs[18], name[CONTROLS_DEVICE_NAME_LEN] = "";
+        ip_str(pairs[j].ip.addr, ip);
+        snprintf(macs, sizeof(macs), MACSTR, MAC2STR(pairs[j].mac));
+        controls_get_device_name(pairs[j].mac, name, sizeof(name));
+        jw_fmt(&w, "%s{\"ip\":\"%s\",\"mac\":\"%s\",\"online\":true,\"rssi\":%d,\"name\":",
+               first ? "" : ",", pairs[j].ip.addr ? ip : "", macs, stas.sta[j].rssi);
+        first = false;
+        jw_str(&w, name);
+        jw_raw(&w, ",\"queries\":0,\"blocked\":0,\"first\":0,\"last\":0,\"top\":[]}");
+    }
+    jw_raw(&w, "]}");
+    free(s);
+    return jw_end(&w);
+}
+
+// Most-blocked domains overall plus the live "recently blocked" list.
+static esp_err_t handle_top(httpd_req_t *req)
+{
+    devstats_t *s = snapshot();
+    if (!s) {
+        return httpd_resp_send_500(req);
+    }
+    static char recent[DNS_RECENT_MAX][DNS_RECENT_NAME_LEN];
+    uint8_t kinds[DNS_RECENT_MAX];
+    int nr = dns_proxy_recent_blocked(recent, kinds, DNS_RECENT_MAX);
+
+    jw_t w;
+    jw_begin(&w, req);
+    jw_raw(&w, "{\"top\":");
+    jw_top(&w, s->global, DEVSTATS_GLOBAL_TOP);
+    jw_raw(&w, ",\"recent\":[");
+    static const char *const kind_names[] = {"list", "ai_block", "ai_flag"};
+    for (int i = 0; i < nr; i++) {
+        jw_raw(&w, i ? ",{\"d\":" : "{\"d\":");
+        jw_str(&w, recent[i]);
+        jw_fmt(&w, ",\"kind\":\"%s\"}", kind_names[kinds[i] < 3 ? kinds[i] : 0]);
+    }
+    jw_raw(&w, "]}");
+    free(s);
+    return jw_end(&w);
+}
+
+static esp_err_t handle_allow_get(httpd_req_t *req)
+{
+    static char list[CONTROLS_ALLOW_MAX][CONTROLS_DOMAIN_LEN];
+    int n = controls_allow_list(list, CONTROLS_ALLOW_MAX);
+    jw_t w;
+    jw_begin(&w, req);
+    jw_fmt(&w, "{\"max\":%d,\"domains\":[", CONTROLS_ALLOW_MAX);
+    for (int i = 0; i < n; i++) {
+        if (i) {
+            jw_raw(&w, ",");
+        }
+        jw_str(&w, list[i]);
+    }
+    jw_raw(&w, "]}");
+    return jw_end(&w);
+}
+
+// POST action=add|remove&domain=...
+static esp_err_t handle_allow_post(httpd_req_t *req)
+{
+    char form[FORM_MAX], action[8], domain[160], clean[CONTROLS_DOMAIN_LEN] = "";
+    if (read_body(req, form, sizeof(form)) < 0 ||
+        !form_get_field(form, "action", action, sizeof(action)) ||
+        !form_get_field(form, "domain", domain, sizeof(domain))) {
+        return send_result(req, false, "Bad request");
+    }
+    esp_err_t err;
+    if (strcmp(action, "add") == 0) {
+        err = controls_allow_add(domain, clean);
+    } else if (strcmp(action, "remove") == 0) {
+        err = controls_allow_remove(domain);
+    } else {
+        return send_result(req, false, "Unknown action");
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_result(req, false, "That doesn't look like a domain");
+    }
+    if (err == ESP_ERR_NO_MEM) {
+        return send_result(req, false, "Allow-list is full");
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        return send_result(req, false, "Not on the allow-list");
+    }
+    return send_result(req, err == ESP_OK, err == ESP_OK ? NULL : "Couldn't save");
+}
+
+// POST minutes=N (0 resumes)
+static esp_err_t handle_pause(httpd_req_t *req)
+{
+    char form[FORM_MAX], minutes[8];
+    if (read_body(req, form, sizeof(form)) < 0 ||
+        !form_get_field(form, "minutes", minutes, sizeof(minutes))) {
+        return send_result(req, false, "Bad request");
+    }
+    long m = strtol(minutes, NULL, 10);
+    if (m < 0 || m > 24 * 60) {
+        return send_result(req, false, "Pause for 0 to 1440 minutes");
+    }
+    controls_pause((uint32_t)m);
+    return send_result(req, true, NULL);
+}
+
+static bool parse_mac(const char *s, uint8_t mac[6])
+{
+    unsigned v[6];
+    if (sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 6) {
+        return false;
+    }
+    for (int i = 0; i < 6; i++) {
+        mac[i] = (uint8_t)v[i];
+    }
+    return true;
+}
+
+// POST mac=aa:bb:..&name=...
+static esp_err_t handle_device_name(httpd_req_t *req)
+{
+    char form[FORM_MAX], macs[24], name[CONTROLS_DEVICE_NAME_LEN];
+    uint8_t mac[6];
+    if (read_body(req, form, sizeof(form)) < 0 ||
+        !form_get_field(form, "mac", macs, sizeof(macs)) || !parse_mac(macs, mac)) {
+        return send_result(req, false, "Bad request");
+    }
+    if (!form_get_field(form, "name", name, sizeof(name))) {
+        return send_result(req, false, "Name is too long");
+    }
+    esp_err_t err = controls_set_device_name(mac, name);
+    return send_result(req, err == ESP_OK, err == ESP_OK ? NULL : "Couldn't save");
+}
+
 static esp_err_t handle_not_found(httpd_req_t *req, httpd_err_code_t code)
 {
     httpd_resp_set_status(req, "302 Found");
@@ -244,7 +542,7 @@ esp_err_t portal_start(void)
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;   // captive checks open many short connections
     cfg.max_open_sockets = 6;
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 16;
 
     httpd_handle_t server;
     esp_err_t err = httpd_start(&server, &cfg);
@@ -259,6 +557,12 @@ esp_err_t portal_start(void)
         {.uri = "/api/scan", .method = HTTP_GET, .handler = handle_scan},
         {.uri = "/api/connect", .method = HTTP_POST, .handler = handle_connect},
         {.uri = "/api/forget", .method = HTTP_POST, .handler = handle_forget},
+        {.uri = "/api/devices", .method = HTTP_GET, .handler = handle_devices},
+        {.uri = "/api/top", .method = HTTP_GET, .handler = handle_top},
+        {.uri = "/api/allow", .method = HTTP_GET, .handler = handle_allow_get},
+        {.uri = "/api/allow", .method = HTTP_POST, .handler = handle_allow_post},
+        {.uri = "/api/pause", .method = HTTP_POST, .handler = handle_pause},
+        {.uri = "/api/device", .method = HTTP_POST, .handler = handle_device_name},
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         httpd_register_uri_handler(server, &routes[i]);

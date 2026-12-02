@@ -92,3 +92,51 @@ bool json_escape(const char *in, size_t len, char *out, size_t out_sz)
     out[o] = '\0';
     return true;
 }
+
+bool domain_normalize(const char *in, char *out, size_t out_sz)
+{
+    if (!in || !out || out_sz == 0) {
+        return false;
+    }
+    while (*in == ' ' || *in == '\t') {
+        in++;
+    }
+    const char *scheme = strstr(in, "://");
+    if (scheme) {
+        in = scheme + 3;
+    }
+    if (in[0] == '*' && in[1] == '.') {
+        in += 2;
+    }
+    size_t o = 0, label = 0, labels = 0;
+    for (; *in && !strchr("/:?# \t\r\n", *in); in++) {
+        char c = *in;
+        if (c >= 'A' && c <= 'Z') {
+            c = (char)(c - 'A' + 'a');
+        }
+        if (c == '.') {
+            if (label == 0) {
+                return false;  // empty label ("a..b", leading dot)
+            }
+            labels++;
+            label = 0;
+        } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+            if (++label > 63) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        if (o + 1 >= out_sz) {
+            return false;
+        }
+        out[o++] = c;
+    }
+    if (o && out[o - 1] == '.') {
+        o--;  // trailing dot (FQDN form)
+    } else if (label) {
+        labels++;
+    }
+    out[o] = '\0';
+    return labels >= 2 && o <= 253;
+}

@@ -31,7 +31,7 @@ ported to this board. Nothing in it is board-specific beyond `sdkconfig.defaults
 | On-device TinyML classifier | ✅ milestone 6: TFLite Micro, blocks/flags new ad domains |
 | Bypass protection (DNS hijack, DoH/DoT blocking) | ✅ milestone 5 |
 | Cloud sync & OTA | ⏳ dual OTA slots in partition table |
-| Dashboard & controls | 🟡 AMOLED status screen + web portal show live stats; per-device stats, allow-list, pause to come |
+| Dashboard & controls | ✅ milestone 7: per-device stats, top blocked, editable allow-list, pause (web + screen) |
 
 ## Layout
 
@@ -46,9 +46,10 @@ firmware/                     ESP-IDF v5.5 project
     display.c                 Waveshare BSP bring-up, 1 Hz UI refresh, idle dimming
     bypass_guard.c            lwIP glue for bypass protection (input hook + AP output wrapper)
     classifier.cc             TensorFlow Lite Micro inference, popular-site guard, verdict cache
+    controls.c                allow-list (NVS, live swap), pause timer, device nicknames
     lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
-    portal.c / portal.html    HTTP setup page + JSON API, 302 for captive-network checks
+    portal.c / portal.html    setup + dashboard web app and its JSON API; 302 for captive checks
     Kconfig.projbuild         PocketHole settings (SSIDs, AP IP, upstream DNS)
   components/pocketui/        LVGL UI (home / recent / join pages), no IDF deps (host-renderable)
   components/pocketcore/      pure C, no IDF deps (host-testable)
@@ -59,6 +60,7 @@ firmware/                     ESP-IDF v5.5 project
     bypass_domains.c          DoH resolver hostnames + opt-out canary domains
     mlfeat.c                  domain -> feature vector (mirrors tools/ml/features.py)
     mlfile.c                  model image format: header, thresholds, CRC, guard table
+    devstats.c                per-device counters + Space-Saving top-k of blocked domains
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
@@ -132,18 +134,48 @@ responses, form decoding, JSON escaping, bypass packet rewriting (checksums stay
 an image built by the Python tool from `tests/host/fixtures/` (hosts, domains and Adblock formats),
 C-vs-Python feature vectors, and the checked-in model image.
 
+## Dashboard
+
+Open `http://192.168.44.1` on any device connected to PocketHole. Once a network is set up, the
+page has four tabs:
+
+- **Overview:** lookups, blocked count and share, list, bypass and AI stats; **Pause** for
+  15 min or 1 h; the most-blocked and recently-blocked domains, each with a one-tap **Allow**
+  (with undo).
+- **Devices:** every client with its lookups, blocked count, share, signal and last activity,
+  plus its own most-blocked domains. **Rename** gives a device a nickname, saved in NVS by MAC
+  address.
+- **Allow-list:** add a domain (a pasted link works too) or remove one. Allowed domains and
+  their subdomains are never blocked by the lists or the AI. Up to 200 entries, saved in NVS and
+  applied on the next lookup, with no reboot.
+- **Wi-Fi:** switch or forget the upstream network.
+
+Pausing lets everything through, though the opt-out signals for Firefox DoH and iCloud Private
+Relay still apply. The screen's Controls page offers the same pause. Per-device stats live in
+RAM and reset on reboot; the top-k lists use the Space-Saving algorithm, so they take fixed
+memory.
+
+API (all JSON; POST bodies are form-encoded): `GET /api/status`, `/api/devices`, `/api/top`,
+`/api/allow`; `POST /api/allow` (`action=add|remove&domain=`), `/api/pause` (`minutes=`, `0`
+resumes), `/api/device` (`mac=&name=`), `/api/connect`, `/api/forget`.
+
+> Anyone who knows the PocketHole Wi-Fi password can use the dashboard. That's fine for a
+> personal device; a PIN for shared setups is listed under next milestones.
+
 ## Status screen
 
-| Home | Recent | Setup |
-|---|---|---|
-| ![home](docs/ui/home.png) | ![recent](docs/ui/recent.png) | ![setup](docs/ui/setup.png) |
+| Home | Recent | Controls | Setup |
+|---|---|---|---|
+| ![home](docs/ui/home.png) | ![recent](docs/ui/recent.png) | ![controls](docs/ui/controls.png) | ![setup](docs/ui/setup.png) |
 
-Swipe between three pages:
+Swipe between four pages:
 
 - **Home:** blocked count, a ring showing the share of lookups blocked, uplink and signal,
   connected devices, list size.
 - **Recent:** the last 8 distinct blocked names, live. Long names are shortened from the
   front so the domain stays readable.
+- **Controls:** pause blocking for 15 min or 1 hour, or resume. While paused, Home turns amber
+  and counts down.
 - **Join:** a Wi-Fi QR code for the PocketHole network plus the portal address. With no saved
   network the screen opens here and stays at full brightness; once the uplink comes up it
   slides back to Home.
@@ -158,7 +190,8 @@ The UI (`components/pocketui`) only reads a plain `ui_model_t` struct, so it bui
 make -C tests/ui        # needs one `idf.py build` first to fetch LVGL; PNGs land in tests/ui/out/
 ```
 
-Use it to check layout changes before flashing. The renders above come from it.
+Use it to check layout changes before flashing. The renders above come from it, and it
+simulates a tap on the Controls page to check that the pause button is wired up.
 
 ## How the blocklist works
 
@@ -276,8 +309,7 @@ caught.
 
 ## Next milestones
 
-1. **Dashboard**: per-device stats, allow-list, pause (a natural fit for a touch button on the
-   status screen).
+1. **Dashboard PIN** for shared networks, plus persisting stats across reboots.
 2. **Cloud sync & OTA**: serve the blocklist and model images (its `serial` field is already there) and
    firmware over HTTPS; the device downloads into the inactive slot/partition and verifies the CRC.
 3. **Upstream login pages and enterprise Wi-Fi**: pass-through for hotel captive portals,

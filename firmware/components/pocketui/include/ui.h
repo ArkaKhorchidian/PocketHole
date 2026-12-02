@@ -1,10 +1,11 @@
 // PocketHole on-device UI (LVGL 9). Pure LVGL: no ESP-IDF calls, so it also
 // builds on a laptop (tests/ui renders it to PNGs).
 //
-// Three swipeable pages:
-//   0 Home    blocked counter + ring, uplink, devices
-//   1 Recent  most recently blocked domains, live
-//   2 Join    QR code for the PocketHole Wi-Fi + portal address
+// Four swipeable pages:
+//   0 Home      blocked counter + ring, uplink, devices
+//   1 Recent    most recently blocked domains, live
+//   2 Controls  pause / resume blocking
+//   3 Join      QR code for the PocketHole Wi-Fi + portal address
 #pragma once
 
 #include <stdbool.h>
@@ -25,7 +26,7 @@ typedef enum {
 } ui_recent_kind_t;
 #define UI_NAME_LEN   64
 
-enum { UI_PAGE_HOME = 0, UI_PAGE_RECENT, UI_PAGE_JOIN, UI_PAGE_COUNT };
+enum { UI_PAGE_HOME = 0, UI_PAGE_RECENT, UI_PAGE_CONTROLS, UI_PAGE_JOIN, UI_PAGE_COUNT };
 
 typedef enum {
     UI_UPLINK_SETUP = 0,  // no upstream network saved yet
@@ -51,7 +52,15 @@ typedef struct {
     bool ai_ready;                            // classifier loaded
     uint32_t ai_blocked;
     uint32_t ai_flagged;
+    uint32_t paused_s;      // seconds of pause left, 0 = blocking
 } ui_model_t;
+
+// What the screen's buttons do; set by the firmware (NULL members are ignored).
+typedef struct {
+    void (*pause)(uint32_t minutes);  // 0 = resume
+} ui_actions_t;
+
+void ui_set_actions(const ui_actions_t *actions);
 
 // Build all pages on the display's active screen. Call with the LVGL lock held.
 void ui_create(lv_display_t *disp);
