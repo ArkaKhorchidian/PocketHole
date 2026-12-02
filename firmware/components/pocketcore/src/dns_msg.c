@@ -151,6 +151,37 @@ size_t dns_build_nxdomain_response(const uint8_t *query, const dns_query_t *q,
     return write_response_head(query, q, 3, out, out_sz);
 }
 
+size_t dns_build_truncated_response(const uint8_t *resp, size_t len, uint8_t *out, size_t out_sz)
+{
+    if (len < DNS_HEADER_LEN || rd16(resp + 4) != 1) {
+        return 0;
+    }
+    size_t pos = DNS_HEADER_LEN;
+    for (;;) {  // skip the question name (never compressed)
+        if (pos >= len) {
+            return 0;
+        }
+        uint8_t lab = resp[pos++];
+        if (lab == 0) {
+            break;
+        }
+        if ((lab & 0xC0) || pos + lab > len) {
+            return 0;
+        }
+        pos += lab;
+    }
+    pos += 4;  // type + class
+    if (pos > len || pos > out_sz) {
+        return 0;
+    }
+    memcpy(out, resp, pos);
+    out[2] |= 0x02;    // TC
+    wr16(out + 6, 0);  // ANCOUNT
+    wr16(out + 8, 0);  // NSCOUNT
+    wr16(out + 10, 0); // ARCOUNT
+    return pos;
+}
+
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz)
 {

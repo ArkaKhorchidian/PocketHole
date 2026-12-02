@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "classifier.h"
+#include "dot_client.h"
 #include "dns_msg.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -55,6 +56,16 @@ static int64_t s_fallback_until;
 static volatile uint32_t s_upstream_now;      // for the dashboard
 static volatile uint8_t s_upstream_reason;    // dns_upstream_reason_t
 
+#if CONFIG_POCKETHOLE_DNS_ENCRYPTION_STRICT
+#define IS_STRICT_DOT 1
+#else
+#define IS_STRICT_DOT 0
+#endif
+
+// Pseudo-address for "send over DNS-over-TLS": the DoT client hands answers
+// back from 127.0.0.1, so replies match on it like any other resolver.
+#define UPSTREAM_DOT ((uint32_t)PP_HTONL(INADDR_LOOPBACK))
+
 static uint32_t choose_upstream(bool passthrough)
 {
     uint32_t net = s_cfg.network_dns ? s_cfg.network_dns() : 0;
@@ -63,6 +74,11 @@ static uint32_t choose_upstream(bool passthrough)
     if (net && passthrough) {
         pick = net;  // sign-in pages often only work with their own DNS
         why = DNS_UPSTREAM_SIGNIN;
+#if !CONFIG_POCKETHOLE_DNS_ENCRYPTION_OFF
+    } else if (dot_client_usable() || IS_STRICT_DOT) {
+        pick = UPSTREAM_DOT;
+        why = DNS_UPSTREAM_ENCRYPTED;
+#endif
     } else if (net && esp_timer_get_time() < s_fallback_until) {
         pick = net;
         why = DNS_UPSTREAM_FALLBACK;
@@ -185,6 +201,9 @@ static uint16_t new_upstream_id(void)
 {
     for (;;) {
         uint16_t id = (uint16_t)esp_random();
+        if (id == 0) {
+            continue;  // reserved for DNS-over-TLS keepalives
+        }
         bool clash = false;
         for (int i = 0; i < PENDING_SLOTS; i++) {
             if (s_pending[i].in_use && s_pending[i].upstream_id == id) {
@@ -368,6 +387,18 @@ static void handle_client_query(int srv, int up, uint8_t *buf, int len,
 
     buf[0] = (uint8_t)(p->upstream_id >> 8);
     buf[1] = (uint8_t)p->upstream_id;
+    if (p->upstream == UPSTREAM_DOT) {
+        if (dot_client_send(buf, (size_t)len)) {
+            s_stats.forwarded++;
+            return;
+        }
+        if (IS_STRICT_DOT) {
+            p->sent_at = 0;  // fail closed: SERVFAIL rather than leak in plain text
+            return;
+        }
+        p->upstream = s_primary;  // auto: plain DNS for this one
+        s_upstream_reason = DNS_UPSTREAM_PRIMARY;
+    }
     struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(DNS_PORT),
                              .sin_addr.s_addr = p->upstream};
     if (sendto(up, buf, len, 0, (struct sockaddr *)&to, sizeof(to)) < 0) {
@@ -391,6 +422,18 @@ static void handle_upstream_answer(int srv, uint8_t *buf, int len, uint32_t from
         if (p->in_use && p->upstream_id == id && p->upstream == from) {
             if (from == s_primary) {
                 s_primary_fails = 0;
+            }
+            // Clients get at most 1232 bytes over UDP (the DNS Flag Day size);
+            // bigger answers become "truncated" replies, never cut-off garbage.
+            static uint8_t tc[DNS_HEADER_LEN + DNS_MAX_NAME_LEN + 6];
+            if (len > 1232) {
+                size_t n = dns_build_truncated_response(buf, (size_t)len, tc, sizeof(tc));
+                if (!n) {
+                    p->in_use = false;
+                    return;
+                }
+                memcpy(buf, tc, n);
+                len = (int)n;
             }
             buf[0] = (uint8_t)(p->client_id >> 8);
             buf[1] = (uint8_t)p->client_id;
@@ -421,22 +464,38 @@ static int open_server_socket(void)
 }
 
 // Unconnected: queries go to whichever resolver choose_upstream() picks.
-static int open_upstream_socket(void)
+// Bound to a known port so the DoT client can hand answers back to it.
+static int open_upstream_socket(uint16_t *port)
 {
     s_primary = inet_addr(CONFIG_POCKETHOLE_UPSTREAM_DNS);
-    return socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s < 0) {
+        return -1;
+    }
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = 0,
+                               .sin_addr.s_addr = htonl(INADDR_ANY)};
+    socklen_t alen = sizeof(addr);
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
+        getsockname(s, (struct sockaddr *)&addr, &alen) < 0) {
+        close(s);
+        return -1;
+    }
+    *port = ntohs(addr.sin_port);
+    return s;
 }
 
 static void dns_task(void *arg)
 {
     static uint8_t buf[DNS_BUF_SIZE];
     int srv = open_server_socket();
-    int up = open_upstream_socket();
+    uint16_t up_port = 0;
+    int up = open_upstream_socket(&up_port);
     if (srv < 0 || up < 0) {
         ESP_LOGE(TAG, "socket setup failed (errno %d)", errno);
         vTaskDelete(NULL);
         return;
     }
+    dot_client_start(up_port);
     ESP_LOGI(TAG, "listening on :53, upstream %s, %u blocked / %u allowed entries",
              CONFIG_POCKETHOLE_UPSTREAM_DNS, (unsigned)(s_block ? s_block->count : 0),
              (unsigned)(s_allow ? s_allow->count : 0));

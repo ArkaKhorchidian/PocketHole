@@ -53,6 +53,7 @@ typedef enum {
     DNS_UPSTREAM_PRIMARY = 0,  // CONFIG_POCKETHOLE_UPSTREAM_DNS
     DNS_UPSTREAM_SIGNIN,       // network's DNS while its sign-in page is pending
     DNS_UPSTREAM_FALLBACK,     // network's DNS because the primary wasn't answering
+    DNS_UPSTREAM_ENCRYPTED,    // the primary over DNS-over-TLS (see dot_client.h)
 } dns_upstream_reason_t;
 
 // Resolver currently in use, and why.

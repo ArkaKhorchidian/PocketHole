@@ -49,6 +49,7 @@ firmware/                     ESP-IDF v5.5 project
     controls.c                allow-list (NVS, live swap), pause timer, device nicknames
     updater.c                 signed manifest check; blocklist A/B swap, model write, HTTPS OTA
     uplink_probe.c            detects upstream sign-in pages (hotel / campus captive portals)
+    dot_client.c              DNS-over-TLS to the resolver: pipelined, keepalive, fallback
     update_pubkey.pem         public key that update manifests must be signed with
     lwip_hooks/               header injected into lwIP's build (LWIP_HOOK_IP4_INPUT)
     idf_component.yml         managed deps: Waveshare BSP (pulls LVGL 9, panel + touch drivers)
@@ -65,6 +66,7 @@ firmware/                     ESP-IDF v5.5 project
     mlfile.c                  model image format: header, thresholds, CRC, guard table
     devstats.c                per-device counters + Space-Saving top-k of blocked domains
     manifest.c / sigverify.c  update manifest parsing, ECDSA P-256 signature check (mbedTLS)
+    dotframe.c                length-prefixed DNS stream reassembly (DoT)
     dns_msg.c                 DNS query parsing + sinkhole/captive/SERVFAIL responses
     webutil.c                 form-urlencoded parsing, JSON string escaping
     default_blocklist.c       seed list of ~45 ad/tracker domains
@@ -386,8 +388,40 @@ server, as on some office and school networks, PocketHole uses the network's DNS
 before trying 1.1.1.1 again. Filtering continues either way, because the blocking happens in
 PocketHole, not the resolver. The dashboard notes when this is in effect.
 
+## Encrypted upstream DNS
+
+Lookups from PocketHole to its resolver go over **DNS-over-TLS** (RFC 7858, TCP 853) to
+Cloudflare. The certificate is checked as `cloudflare-dns.com`, chaining to SSL.com's root in
+ESP-IDF's full CA bundle. The network PocketHole joins (a hotel, a campus) can no longer see or
+change which sites anyone looks up. Filtering is unchanged, since it happens on the device
+before anything is sent.
+
+- One persistent TLS connection with pipelined queries. Answers come back out of order and are
+  matched by DNS ID; checked live against `1.1.1.1:853`: six pipelined queries answered in
+  78 ms.
+- Cloudflare drops idle connections after ~10 s, so while lookups are happening a tiny
+  keepalive query (`. NS`, ID 0) goes out every 8 s and saves a TLS handshake on the next
+  lookup. After 2 quiet minutes the connection closes.
+- Answers bigger than a UDP reply can carry (some TXT records exceed 5 KB) come back to the
+  client as proper "truncated" replies, capped at 1,232 bytes. The plain-DNS path does the same,
+  where it used to pass on cut-off answers.
+- The client connects to `1.1.1.1` by address, so no plain lookup is needed first. TLS buffers
+  live in PSRAM.
+
+`idf.py menuconfig` → PocketHole → *Encrypt lookups*:
+- **Auto** (default): DNS-over-TLS. Where port 853 is blocked (common on hotel and office Wi-Fi),
+  PocketHole falls back to plain DNS and retries after 5 min, 30 min, then every 2 h.
+- **Strict:** DNS-over-TLS only; lookups fail rather than go out in plain text.
+- **Off:** plain DNS.
+
+While an upstream sign-in page is pending, lookups go to that network's own DNS in plain text,
+because the login page won't work otherwise. The dashboard shows which mode is in effect
+("🔒 Lookups encrypted to cloudflare-dns.com", or why not).
+
+**Limit:** apps that need answers over 1,232 bytes retry over DNS-over-TCP, which PocketHole
+doesn't serve to clients yet. Everyday browsing never needs it.
+
 ## Next milestones
 
 1. **Dashboard PIN** for shared networks, plus persisting stats across reboots.
-2. **Encrypted upstream DNS** (DNS-over-HTTPS from PocketHole to the resolver), so the network
-   can't see or tamper with lookups.
+2. **DNS over TCP for clients**, for the rare answers too big for UDP.

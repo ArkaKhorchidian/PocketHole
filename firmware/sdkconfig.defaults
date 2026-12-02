@@ -40,3 +40,7 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Wi-Fi event handlers copy credentials and run 802.1X setup
 CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# TLS (DNS-over-TLS, updates, enterprise Wi-Fi) allocates its buffers in
+# PSRAM, keeping internal RAM for Wi-Fi and DMA.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

@@ -11,6 +11,7 @@
 #include "controls.h"
 #include "updater.h"
 #include "uplink_probe.h"
+#include "dot_client.h"
 #include "devstats.h"
 #include "esp_heap_caps.h"
 #include "creds_store.h"
@@ -25,6 +26,12 @@
 #include "wifi_bridge.h"
 
 static const char *TAG = "portal";
+
+#ifdef CONFIG_POCKETHOLE_DOT_HOST
+#define DOT_HOST CONFIG_POCKETHOLE_DOT_HOST
+#else
+#define DOT_HOST ""
+#endif
 
 #define SCAN_MAX      20
 #define FORM_MAX      768  // enterprise sign-in: ssid + user + password + identity + domain
@@ -99,7 +106,9 @@ static esp_err_t handle_status(httpd_req_t *req)
     esp_ip4_addr_t dns_ip;
     dns_upstream_reason_t dns_reason;
     dns_proxy_upstream(&dns_ip.addr, &dns_reason);
-    static const char *const dns_reasons[] = {"primary", "signin", "fallback"};
+    static const char *const dns_reasons[] = {"primary", "signin", "fallback", "encrypted"};
+    dot_status_t dot;
+    dot_client_get_status(&dot);
     wifi_bridge_get_status(&st);
     dns_proxy_get_stats(&ds);
 
@@ -126,7 +135,8 @@ static esp_err_t handle_status(httpd_req_t *req)
              "\"fw\":\"%s\",\"fw_avail\":\"%s\",\"list\":%lu,\"list_avail\":%lu,"
              "\"model\":%lu,\"model_avail\":%lu},"
              "\"upstream\":{\"state\":\"%s\",\"portal\":\"%s\",\"dns\":\"" IPSTR "\","
-             "\"dns_reason\":\"%s\",\"enterprise\":%s}}",
+             "\"dns_reason\":\"%s\",\"enterprise\":%s},"
+             "\"dot\":{\"state\":\"%s\",\"host\":\"%s\",\"answers\":%lu,\"retry_in\":%lu}}",
              st.configured ? "true" : "false", st.connected ? "true" : "false", ssid,
              IP2STR(&st.ip), st.rssi, st.captive ? "true" : "false",
              attempt_name(st.attempt), try_ssid, err,
@@ -147,7 +157,9 @@ static esp_err_t handle_status(httpd_req_t *req)
              (unsigned long)up.list_available, (unsigned long)ai.serial,
              (unsigned long)up.model_available,
              uplink_state_name(uplink_probe_state()), portal_esc, IP2STR(&dns_ip),
-             dns_reasons[dns_reason < 3 ? dns_reason : 0], st.enterprise ? "true" : "false");
+             dns_reasons[dns_reason < 4 ? dns_reason : 0], st.enterprise ? "true" : "false",
+             dot_state_name(dot.state), DOT_HOST, (unsigned long)dot.answers,
+             (unsigned long)dot.retry_in_s);
     esp_err_t r = send_json(req, body);
     free(body);
     return r;

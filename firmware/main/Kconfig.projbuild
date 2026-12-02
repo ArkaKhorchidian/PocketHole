@@ -34,8 +34,35 @@ menu "PocketHole"
         default 8
 
     config POCKETHOLE_UPSTREAM_DNS
-        string "Upstream DNS resolver"
+        string "Upstream DNS resolver (plain DNS fallback)"
         default "1.1.1.1"
+
+    choice POCKETHOLE_DNS_ENCRYPTION
+        prompt "Encrypt lookups to the upstream resolver (DNS-over-TLS)"
+        default POCKETHOLE_DNS_ENCRYPTION_AUTO
+        help
+            Without encryption, the network PocketHole joins (a hotel, a
+            campus) can read and tamper with every lookup.
+
+        config POCKETHOLE_DNS_ENCRYPTION_AUTO
+            bool "Auto: DNS-over-TLS, plain DNS where port 853 is blocked"
+        config POCKETHOLE_DNS_ENCRYPTION_STRICT
+            bool "Strict: DNS-over-TLS only (lookups fail where it's blocked)"
+        config POCKETHOLE_DNS_ENCRYPTION_OFF
+            bool "Off: plain DNS"
+    endchoice
+
+    config POCKETHOLE_DOT_HOST
+        string "DNS-over-TLS server name (checked against its certificate)"
+        default "cloudflare-dns.com"
+        depends on !POCKETHOLE_DNS_ENCRYPTION_OFF
+
+    config POCKETHOLE_DOT_IP
+        string "DNS-over-TLS server address"
+        default "1.1.1.1"
+        depends on !POCKETHOLE_DNS_ENCRYPTION_OFF
+        help
+            Connected to by address, so no plain lookup is needed first.
 
     config POCKETHOLE_BLOOM_KB
         int "Bloom filter size in RAM (KB, 0 = off)"

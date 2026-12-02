@@ -56,6 +56,11 @@ size_t dns_build_captive_response(const uint8_t *query, const dns_query_t *q,
 size_t dns_build_nxdomain_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz);
 
+// Shrink an answer that is too big for a UDP reply: keep the header and the
+// question, drop all records, set TC ("truncated") so the client knows.
+// Returns the new length, or 0 if `resp` is malformed or out_sz too small.
+size_t dns_build_truncated_response(const uint8_t *resp, size_t len, uint8_t *out, size_t out_sz);
+
 // Build a SERVFAIL response (used when upstream is unreachable).
 size_t dns_build_servfail_response(const uint8_t *query, const dns_query_t *q,
                                    uint8_t *out, size_t out_sz);

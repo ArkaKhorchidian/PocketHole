@@ -13,6 +13,7 @@
 #include "bypass_domains.h"
 #include "default_blocklist.h"
 #include "devstats.h"
+#include "dotframe.h"
 #include "mlfeat.h"
 #include "manifest.h"
 #include "mlfile.h"
@@ -837,6 +838,85 @@ static void test_signed_manifest(const char *dir)
     free(pub);
 }
 
+typedef struct {
+    int count;
+    size_t lens[8], full[8];
+    uint8_t first[8];
+} dot_seen_t;
+
+static void dot_collect(const uint8_t *msg, size_t len, size_t full_len, void *ctx)
+{
+    dot_seen_t *s = ctx;
+    if (s->count < 8) {
+        s->lens[s->count] = len;
+        s->full[s->count] = full_len;
+        s->first[s->count] = msg[0];
+    }
+    s->count++;
+}
+
+static void test_dotframe(void)
+{
+    uint8_t a[300], b[40], stream[400];
+    memset(a, 0xAA, sizeof(a));
+    memset(b, 0xBB, sizeof(b));
+    size_t n1 = dot_frame(a, sizeof(a), stream, sizeof(stream));
+    size_t n2 = dot_frame(b, sizeof(b), stream + n1, sizeof(stream) - n1);
+    CHECK(n1 == 302 && n2 == 42 && stream[0] == 0x01 && stream[1] == 0x2C);
+    CHECK(dot_frame(a, sizeof(a), stream, 100) == 0);  // too small
+
+    // Every split point: one byte at a time, two messages back to back.
+    static dot_reader_t r;
+    dot_seen_t seen = {0};
+    dot_reader_init(&r);
+    for (size_t i = 0; i < n1 + n2; i++) {
+        CHECK(dot_reader_feed(&r, stream + i, 1, dot_collect, &seen));
+    }
+    CHECK(seen.count == 2 && seen.lens[0] == 300 && seen.lens[1] == 40);
+    CHECK(seen.first[0] == 0xAA && seen.first[1] == 0xBB);
+
+    // All at once.
+    memset(&seen, 0, sizeof(seen));
+    dot_reader_init(&r);
+    CHECK(dot_reader_feed(&r, stream, n1 + n2, dot_collect, &seen) && seen.count == 2);
+
+    // A zero length is a protocol error.
+    const uint8_t zero[] = {0, 0};
+    dot_reader_init(&r);
+    CHECK(!dot_reader_feed(&r, zero, 2, dot_collect, &seen));
+
+    // A 5148-byte answer (microsoft.com TXT really is that big) keeps its
+    // first DOT_MSG_MAX bytes and the stream carries on with the next one.
+    static uint8_t big[5148 + 2 + 42];
+    static uint8_t bigmsg[5148];
+    memset(bigmsg, 0xCC, sizeof(bigmsg));
+    size_t bn = dot_frame(bigmsg, sizeof(bigmsg), big, sizeof(big));
+    bn += dot_frame(b, sizeof(b), big + bn, sizeof(big) - bn);
+    memset(&seen, 0, sizeof(seen));
+    dot_reader_init(&r);
+    for (size_t off = 0; off < bn; off += 700) {  // in TLS-record-ish chunks
+        size_t n = bn - off < 700 ? bn - off : 700;
+        CHECK(dot_reader_feed(&r, big + off, n, dot_collect, &seen));
+    }
+    CHECK(seen.count == 2);
+    CHECK(seen.lens[0] == DOT_MSG_MAX && seen.full[0] == 5148 && seen.first[0] == 0xCC);
+    CHECK(seen.lens[1] == 40 && seen.full[1] == 40 && seen.first[1] == 0xBB);
+
+    // Truncating an oversized answer keeps header + question, sets TC.
+    uint8_t q[512], resp[600], out[600];
+    dns_query_t dq;
+    size_t qn = make_query(q, 0x4242, "big.example.com", DNS_TYPE_A, 0);
+    CHECK(dns_parse_query(q, qn, &dq) == DNS_PARSE_OK);
+    memcpy(resp, q, qn);
+    resp[2] |= 0x80;          // QR
+    resp[7] = 30;             // ANCOUNT 30 (records follow)
+    memset(resp + qn, 0x11, 400);
+    size_t tn = dns_build_truncated_response(resp, qn + 400, out, sizeof(out));
+    CHECK(tn == dq.question_end);
+    CHECK((out[2] & 0x02) && (out[2] & 0x80) && out[7] == 0 && out[0] == 0x42);
+    CHECK(dns_build_truncated_response(resp, 8, out, sizeof(out)) == 0);
+}
+
 int main(int argc, char **argv)
 {
     test_hashset();
@@ -854,6 +934,7 @@ int main(int argc, char **argv)
     test_devstats();
     test_domain_normalize();
     test_manifest_parse();
+    test_dotframe();
     if (argc > 1) {
         test_built_image(argv[1]);
     }

@@ -97,6 +97,7 @@ details{margin-top:6px}summary{font-size:13px;color:var(--accent);cursor:pointer
       <div id="listinfo" class="meta"></div>
       <div id="bypassinfo" class="meta"></div>
       <div id="aiinfo" class="meta"></div>
+      <div id="dnsinfo" class="meta"></div>
     </div>
 
     <div id="signincard" class="card hidden" role="alert">
@@ -321,8 +322,16 @@ function renderStatus(s) {
     const url = /^https?:\/\//i.test(s.upstream.portal) ? s.upstream.portal : 'http://neverssl.com/';
     $('signinlink').href = url;
   }
-  if (s.upstream && s.upstream.dns_reason === 'fallback') {
-    $('listinfo').textContent += ' \u00b7 using the network\u2019s DNS (' + s.upstream.dns + '); this network blocks outside DNS';
+  // Lookup privacy
+  if (s.upstream && s.dot) {
+    const r = s.upstream.dns_reason, d = s.dot;
+    let t = '';
+    if (r === 'signin') t = 'Using the network\u2019s DNS until you sign in';
+    else if (r === 'encrypted') t = '\u{1F512} Lookups encrypted to ' + d.host + ' (DNS-over-TLS)';
+    else if (d.state === 'backoff') t = 'Lookups not encrypted: this network blocks DNS-over-TLS (trying again in ' + Math.max(1, Math.round(d.retry_in / 60)) + ' min)';
+    else if (d.state === 'off') t = 'Lookups to ' + s.upstream.dns + ' are not encrypted (turned off)';
+    if (r === 'fallback') t += (t ? ' \u00b7 ' : '') + 'using the network\u2019s DNS (' + s.upstream.dns + '); it blocks outside DNS';
+    $('dnsinfo').textContent = t;
   }
 
   // Software / updates
